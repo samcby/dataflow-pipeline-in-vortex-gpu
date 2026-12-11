@@ -1,0 +1,8 @@
+STAGE layer=1 name=pack_inputs cycles=782783 cycles1=782783 tcu0=0 tcu1=0
+STAGE layer=1 name=gemm_raw cycles=570029 cycles1=570029 tcu0=49152 tcu1=49152
+STAGE layer=1 name=relu_half cycles=511001 cycles1=511001 tcu0=0 tcu1=0
+STAGE layer=2 name=pack_inputs cycles=131165 cycles1=131165 tcu0=0 tcu1=0
+STAGE layer=2 name=gemm_raw cycles=126710 cycles1=126710 tcu0=8192 tcu1=8192
+STAGE layer=2 name=relu_only cycles=78047 cycles1=78047 tcu0=0 tcu1=0
+RESULT mode=separate tiles=64 K=192 seed=1 cycles=2199735 output_hash=17161439387848450853 errors=0 intermediate_errors=0 placed=1 counters_ok=1
+PASSED!

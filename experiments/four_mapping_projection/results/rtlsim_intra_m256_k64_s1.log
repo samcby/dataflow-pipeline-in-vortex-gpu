@@ -1,0 +1,24 @@
+CONFIGS: num_threads=32, num_warps=8, num_cores=2, num_clusters=1, socket_size=1, local_mem_base=0xffff0000, num_barriers=8
+RUN_BEGIN 136
+LONG_Y_PC pc=800011b8
+LONG_Y_PC pc=800011dc
+LONG_Y_PC pc=80001200
+LONG_Y_PC pc=80001228
+[VXDRV] Warning: CP has not retired a command in 10s.
+[VXDRV]   Q_SEQNUM=40 target=42 CP_CTRL=0x00000001 CP_STATUS=0x00000001 Q_ERROR=0x00000000
+[VXDRV]   RING_BASE=0x00005d9c1c021380 HEAD_ADDR=0x00005d9c1c031440 CMPL_ADDR=0x00005d9c1c031540
+[VXDRV]   RING_SIZE_LOG2=16 Q_CONTROL=0x00000001 Q_TAIL=0x0000000000000a80
+[VXDRV]   The ring was accepted but nothing is executing. Set VORTEX_CP_POLL_TIMEOUT_S=<sec> to abort instead of spinning.
+RUN_END 37177 busy=0
+LONG_SCAN cycles=0
+LONG_TILE tile=0 count=64 core_mask=1 first=8199 last=22903
+LONG_TILE tile=1 count=64 core_mask=2 first=8200 last=22904
+LONG_TILE tile=2 count=64 core_mask=1 first=8319 last=22991
+LONG_TILE tile=3 count=64 core_mask=2 first=8320 last=22992
+LONG_TILE tile=4 count=64 core_mask=1 first=23566 last=36881
+LONG_TILE tile=5 count=64 core_mask=2 first=23567 last=36882
+LONG_TILE tile=6 count=64 core_mask=1 first=23646 last=36969
+LONG_TILE tile=7 count=64 core_mask=2 first=23647 last=36970
+STAGE name=intra cycles=37037 tcu0=2048 tcu1=2048 reads=1774 writes=1104 transfers=32 worker_cycles=13694
+VERIFY mode=intra K=64 seed=1 hash=15982145734980563749 core0=0 core1=1 tiles0=4 tiles1=4 errors=0 raw_errors=0 pack_errors=0 slot_errors=0 flag_errors=0
+PASSED!

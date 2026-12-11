@@ -1,0 +1,45 @@
+CONFIGS: num_threads=32, num_warps=8, num_cores=2, num_clusters=1, socket_size=1, local_mem_base=0xffff0000, num_barriers=8
+RUN_BEGIN 136
+RUN_END 22019 busy=0
+LONG_SCAN cycles=0
+LONG_TILE tile=0 count=0 core_mask=0 first=0 last=0
+LONG_TILE tile=1 count=0 core_mask=0 first=0 last=0
+LONG_TILE tile=2 count=0 core_mask=0 first=0 last=0
+LONG_TILE tile=3 count=0 core_mask=0 first=0 last=0
+LONG_TILE tile=4 count=0 core_mask=0 first=0 last=0
+LONG_TILE tile=5 count=0 core_mask=0 first=0 last=0
+LONG_TILE tile=6 count=0 core_mask=0 first=0 last=0
+LONG_TILE tile=7 count=0 core_mask=0 first=0 last=0
+STAGE name=pack_inputs cycles=21813 tcu0=0 tcu1=0 reads=1292 writes=640 transfers=0 worker_cycles=0
+RUN_BEGIN 32817
+[VXDRV] Warning: CP has not retired a command in 10s.
+[VXDRV]   Q_SEQNUM=66 target=68 CP_CTRL=0x00000001 CP_STATUS=0x00000001 Q_ERROR=0x00000000
+[VXDRV]   RING_BASE=0x000062070701c380 HEAD_ADDR=0x000062070702c440 CMPL_ADDR=0x000062070702c540
+[VXDRV]   RING_SIZE_LOG2=16 Q_CONTROL=0x00000001 Q_TAIL=0x0000000000001100
+[VXDRV]   The ring was accepted but nothing is executing. Set VORTEX_CP_POLL_TIMEOUT_S=<sec> to abort instead of spinning.
+RUN_END 65111 busy=0
+LONG_SCAN cycles=0
+LONG_TILE tile=0 count=0 core_mask=0 first=0 last=0
+LONG_TILE tile=1 count=0 core_mask=0 first=0 last=0
+LONG_TILE tile=2 count=0 core_mask=0 first=0 last=0
+LONG_TILE tile=3 count=0 core_mask=0 first=0 last=0
+LONG_TILE tile=4 count=0 core_mask=0 first=0 last=0
+LONG_TILE tile=5 count=0 core_mask=0 first=0 last=0
+LONG_TILE tile=6 count=0 core_mask=0 first=0 last=0
+LONG_TILE tile=7 count=0 core_mask=0 first=0 last=0
+STAGE name=gemm_raw cycles=32291 tcu0=2048 tcu1=2048 reads=3164 writes=1812 transfers=32 worker_cycles=15892
+RUN_BEGIN 77858
+LONG_Y_PC pc=80000f88
+RUN_END 92648 busy=0
+LONG_SCAN cycles=0
+LONG_TILE tile=0 count=64 core_mask=3 first=78482 last=85363
+LONG_TILE tile=1 count=64 core_mask=3 first=78484 last=85379
+LONG_TILE tile=2 count=64 core_mask=3 first=78510 last=85507
+LONG_TILE tile=3 count=64 core_mask=3 first=78524 last=85465
+LONG_TILE tile=4 count=64 core_mask=3 first=85508 last=92391
+LONG_TILE tile=5 count=64 core_mask=3 first=85540 last=92407
+LONG_TILE tile=6 count=64 core_mask=3 first=85600 last=92535
+LONG_TILE tile=7 count=64 core_mask=3 first=85602 last=92493
+STAGE name=relu_only cycles=14732 tcu0=0 tcu1=0 reads=5222 writes=2836 transfers=32 worker_cycles=15892
+VERIFY mode=separate K=64 seed=1 hash=15982145734980563749 core0=0 core1=1 tiles0=4 tiles1=4 errors=0 raw_errors=0 pack_errors=0 slot_errors=0 flag_errors=0
+PASSED!

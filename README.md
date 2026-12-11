@@ -4,6 +4,10 @@ This repository contains our SimX and RTL experiments on load–GEMM–ReLU pipe
 
 ## Results at a glance
 
+### Two independent projections and a two-layer MLP
+
+All four mappings ran on identical inputs for each workload, with 92 timing SimX runs and 16 Verilated RTL runs checked against CPU outputs. At eight output tiles, ordinary fusion led the independent projections at K = 64, and the intra-core pipeline led at K = 256. For the MLP with first-layer input width 192, assigning one GEMM to each core took 3.75× the RTL cycles of keeping both layers on the core that owns each tile. [Four-way comparison, timing definitions and raw data](docs/four_mapping_multi_gemm.md) · [Initial mapping and queue experiments](docs/multi_gemm_results.md)
+
 ### Two-core RTL through 128 tiles
 
 The long-stream study covers **26 RTL launches and 26 matching timing SimX launches**. Both mappings compute the same GEMM at K = 256, followed by ReLU and 56 FP32 FMAs per output element. Ordinary fusion divides tiles between the cores. In the cross-core pipeline, one core does GEMM and the other consumes its tiles through a two-slot queue. Each row below uses the fused baseline from the same device image. [Full length sweep](experiments/kmu_placement/rtl/long_heavy56/README.md)

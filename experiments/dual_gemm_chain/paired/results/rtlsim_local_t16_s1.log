@@ -1,0 +1,5 @@
+RUN_BEGIN 102
+RUN_END 263198 busy=0
+STAGES core0=0 core1=1 tiles0=8 tiles1=8 wait0=0 wait1=0 tcu0=0 tcu1=0
+RESULT mode=local M=1024 N=32 K=32 seed=1 cycles=0 cycles1=0 output_hash=8227589217931748133 errors=0 slot_errors=0 flag_errors=0 positive=15474 negative=15698 zero=1596
+PASSED!

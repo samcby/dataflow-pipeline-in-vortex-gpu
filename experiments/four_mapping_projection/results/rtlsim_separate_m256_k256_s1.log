@@ -1,0 +1,50 @@
+CONFIGS: num_threads=32, num_warps=8, num_cores=2, num_clusters=1, socket_size=1, local_mem_base=0xffff0000, num_barriers=8
+RUN_BEGIN 136
+[VXDRV] Warning: CP has not retired a command in 10s.
+[VXDRV]   Q_SEQNUM=40 target=42 CP_CTRL=0x00000001 CP_STATUS=0x00000001 Q_ERROR=0x00000000
+[VXDRV]   RING_BASE=0x0000595b5922d380 HEAD_ADDR=0x0000595b5923d440 CMPL_ADDR=0x0000595b5923d540
+[VXDRV]   RING_SIZE_LOG2=16 Q_CONTROL=0x00000001 Q_TAIL=0x0000000000000a80
+[VXDRV]   The ring was accepted but nothing is executing. Set VORTEX_CP_POLL_TIMEOUT_S=<sec> to abort instead of spinning.
+RUN_END 81476 busy=0
+LONG_SCAN cycles=0
+LONG_TILE tile=0 count=0 core_mask=0 first=0 last=0
+LONG_TILE tile=1 count=0 core_mask=0 first=0 last=0
+LONG_TILE tile=2 count=0 core_mask=0 first=0 last=0
+LONG_TILE tile=3 count=0 core_mask=0 first=0 last=0
+LONG_TILE tile=4 count=0 core_mask=0 first=0 last=0
+LONG_TILE tile=5 count=0 core_mask=0 first=0 last=0
+LONG_TILE tile=6 count=0 core_mask=0 first=0 last=0
+LONG_TILE tile=7 count=0 core_mask=0 first=0 last=0
+STAGE name=pack_inputs cycles=81238 tcu0=0 tcu1=0 reads=5132 writes=2560 transfers=0 worker_cycles=0
+RUN_BEGIN 99661
+[VXDRV] Warning: CP has not retired a command in 10s.
+[VXDRV]   Q_SEQNUM=66 target=68 CP_CTRL=0x00000001 CP_STATUS=0x00000001 Q_ERROR=0x00000000
+[VXDRV]   RING_BASE=0x0000595b5922d380 HEAD_ADDR=0x0000595b5923d440 CMPL_ADDR=0x0000595b5923d540
+[VXDRV]   RING_SIZE_LOG2=16 Q_CONTROL=0x00000001 Q_TAIL=0x0000000000001100
+[VXDRV]   The ring was accepted but nothing is executing. Set VORTEX_CP_POLL_TIMEOUT_S=<sec> to abort instead of spinning.
+RUN_END 199147 busy=0
+LONG_SCAN cycles=0
+LONG_TILE tile=0 count=0 core_mask=0 first=0 last=0
+LONG_TILE tile=1 count=0 core_mask=0 first=0 last=0
+LONG_TILE tile=2 count=0 core_mask=0 first=0 last=0
+LONG_TILE tile=3 count=0 core_mask=0 first=0 last=0
+LONG_TILE tile=4 count=0 core_mask=0 first=0 last=0
+LONG_TILE tile=5 count=0 core_mask=0 first=0 last=0
+LONG_TILE tile=6 count=0 core_mask=0 first=0 last=0
+LONG_TILE tile=7 count=0 core_mask=0 first=0 last=0
+STAGE name=gemm_raw cycles=99458 tcu0=8192 tcu1=8192 reads=8970 writes=3732 transfers=128 worker_cycles=54858
+RUN_BEGIN 212802
+LONG_Y_PC pc=80000f88
+RUN_END 227618 busy=0
+LONG_SCAN cycles=0
+LONG_TILE tile=0 count=64 core_mask=3 first=213426 last=220305
+LONG_TILE tile=1 count=64 core_mask=3 first=213428 last=220321
+LONG_TILE tile=2 count=64 core_mask=3 first=213454 last=220449
+LONG_TILE tile=3 count=64 core_mask=3 first=213468 last=220407
+LONG_TILE tile=4 count=64 core_mask=3 first=220450 last=227361
+LONG_TILE tile=5 count=64 core_mask=3 first=220482 last=227377
+LONG_TILE tile=6 count=64 core_mask=3 first=220542 last=227505
+LONG_TILE tile=7 count=64 core_mask=3 first=220544 last=227463
+STAGE name=relu_only cycles=14758 tcu0=0 tcu1=0 reads=11028 writes=4756 transfers=128 worker_cycles=54858
+VERIFY mode=separate K=256 seed=1 hash=7505571522461297445 core0=0 core1=1 tiles0=4 tiles1=4 errors=0 raw_errors=0 pack_errors=0 slot_errors=0 flag_errors=0
+PASSED!

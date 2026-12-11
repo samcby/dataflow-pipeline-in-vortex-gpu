@@ -1,0 +1,36 @@
+CONFIGS: num_threads=32, num_warps=8, num_cores=2, num_clusters=1, socket_size=1, local_mem_base=0xffff0000, num_barriers=8
+RUN_BEGIN 102
+[VXDRV] Warning: CP has not retired a command in 10s.
+[VXDRV]   Q_SEQNUM=32 target=34 CP_CTRL=0x00000001 CP_STATUS=0x00000001 Q_ERROR=0x00000000
+[VXDRV]   RING_BASE=0x000058622ade2380 HEAD_ADDR=0x000058622adf2440 CMPL_ADDR=0x000058622adf2540
+[VXDRV]   RING_SIZE_LOG2=16 Q_CONTROL=0x00000001 Q_TAIL=0x0000000000000880
+[VXDRV]   The ring was accepted but nothing is executing. Set VORTEX_CP_POLL_TIMEOUT_S=<sec> to abort instead of spinning.
+LONG_Y_PC pc=80000424
+LONG_Y_PC pc=80000428
+LONG_Y_PC pc=8000042c
+LONG_Y_PC pc=80000430
+LONG_Y_PC pc=80000434
+LONG_Y_PC pc=80000438
+LONG_Y_PC pc=8000043c
+LONG_Y_PC pc=80000440
+LONG_Y_PC pc=80000444
+LONG_Y_PC pc=80000448
+LONG_Y_PC pc=8000044c
+LONG_Y_PC pc=80000450
+LONG_Y_PC pc=80000454
+LONG_Y_PC pc=80000458
+LONG_Y_PC pc=8000045c
+LONG_Y_PC pc=80000460
+RUN_END 222766 busy=0
+LONG_SCAN cycles=0
+LONG_TILE tile=0 count=256 core_mask=3 first=60973 last=124646
+LONG_TILE tile=1 count=0 core_mask=0 first=0 last=0
+LONG_TILE tile=2 count=0 core_mask=0 first=0 last=0
+LONG_TILE tile=3 count=0 core_mask=0 first=0 last=0
+LONG_TILE tile=4 count=256 core_mask=3 first=172703 last=220249
+LONG_TILE tile=5 count=0 core_mask=0 first=0 last=0
+LONG_TILE tile=6 count=0 core_mask=0 first=0 last=0
+LONG_TILE tile=7 count=0 core_mask=0 first=0 last=0
+STAGES core0=0 core1=1 tiles0=4 tiles1=4 wait0=0 wait1=0 tcu0=0 tcu1=0
+RESULT mode=local M=512 N=32 K=192 seed=1 cycles=0 cycles1=0 output_hash=7585901132968223525 errors=0 slot_errors=0 flag_errors=0 positive=7887 negative=7835 zero=662
+PASSED!

@@ -1,0 +1,5 @@
+STAGE name=pack_inputs cycles=13662 tcu0=0 tcu1=0 reads=776 writes=384 transfers=0 worker_cycles=0
+STAGE name=gemm_raw cycles=17099 tcu0=1024 tcu1=1024 reads=1068 writes=660 transfers=32 worker_cycles=15869
+STAGE name=relu_only cycles=6959 tcu0=0 tcu1=0 reads=1030 writes=512 transfers=0 worker_cycles=0
+VERIFY mode=separate K=64 seed=2026 hash=14209683390839300901 core0=0 core1=1 tiles0=2 tiles1=2 errors=0 raw_errors=0 pack_errors=0 slot_errors=0 flag_errors=0
+PASSED!

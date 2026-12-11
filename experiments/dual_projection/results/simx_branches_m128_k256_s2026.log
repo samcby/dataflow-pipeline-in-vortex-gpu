@@ -1,0 +1,3 @@
+STAGES core0=0 core1=1 tiles0=2 tiles1=2 wait0=0 wait1=0 tcu0=4096 tcu1=4096
+RESULT mode=branches M=128 N=64 K=256 seed=2026 cycles=46862 cycles1=46862 output_hash=16217492323931101989 errors=0 slot_errors=0 flag_errors=0 positive=3923 negative=4073 zero=196
+PASSED!

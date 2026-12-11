@@ -1,0 +1,5 @@
+RUN_BEGIN 124
+RUN_END 55792 busy=0
+STAGES core0=0 core1=1 tiles0=8 tiles1=8 wait0=0 wait1=0 tcu0=4096 tcu1=4096
+RESULT mode=rows M=512 N=64 K=64 seed=1 cycles=55665 cycles1=55639 output_hash=12960011310819877669 errors=0 slot_errors=0 flag_errors=0 positive=16163 negative=16014 zero=591
+PASSED!
