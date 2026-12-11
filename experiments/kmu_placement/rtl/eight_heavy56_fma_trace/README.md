@@ -1,47 +1,47 @@
-# 两个 warp 的 FMA 在哪里等？
+# Where do FMAs stall with two consumer warps?
 
-[上一轮](../eight_heavy56_ilp/README.md)测得，在一个 warp 处理一批输出时，同一发射槽上的相邻 FMA 平均隔约 19.5 周期退休。把每线程的独立输出从四个增加到八个，退休间隔几乎不变。本轮保留原有程序和输入，用双核 RTL 的内部信号追踪每条动态 FMA。
+[The previous round](../eight_heavy56_ilp/README.md) Measured, When processing a batch of outputs using one warp process, Adjacent FMAs on the same launch slot are typically spaced apart by about 19.5 Periodic retirement. The number of independent outputs per thread has been increased from four to eight. The retirement interval remains almost unchanged. This iteration retains the original procedures and input data. The internal signals of the dual-core RTL are used to track each dynamic FMA operation.
 
-核 0 做 GEMM，核 1 做 ReLU 和每元素连续 56 次 FP32 FMA。M=N=128、K=256，共八个输出 tile。两 warp × 四元素、两 warp × 八元素是主对照，四 warp × 四元素用于观察增加 warp 如何改变消费核整体吞吐。三组均复用原设备、宿主镜像和 Verilated 模型，仅在独立目录中重新链接带观察器的模拟器。标量 FPU 和张量点积使用 DPI 后端。
+Core 0 performs GEMM, while Core 1 performs ReLU and 56 consecutive FP32 FMA operations per element. M=N=128, K=256, with a total of eight output tiles. Two warps × four elements, and two warps × eight elements are used as the main comparison. Four warps × four elements are used to observe how increasing the number of warps affects the overall throughput of the consumer cores. All three groups reuse the original device, host image, and Verilated model; only the simulators with observers are re-linked in separate directories. Scalar FPUs and tensor dot products use the DPI backend.
 
-## 实验结果
+## Results
 
-**同一 warp 的浮点异常标志写入受到记分牌的串行控制。** 四个和八个累加器各自独立，但每条 FMA 都声明写同一 warp 的 `fflags`。在两个双 warp 工作点，所有已到记分牌队首但还不能发射的 FMA 拍都只观测到这个标志位冲突，普通寄存器冲突和执行单元信用不足均为零。每条 FMA 到达 FPU 入口后都在当拍被接受，从接受到退休均为 11 拍。[逐拍队首状态](results/head_states.csv) · [阶段延迟分布](results/stage_latency.csv)
+**The writing of floating-point exception flags within the same warp is controlled serially by the scoreboard.**: The four and eight accumulators are independent of each other, but each FMA declares to write to the same `fflags`. At the two dual-warp working points, all FMA instructions that have reached the head of the queue but cannot be executed only encounter this flag bit conflict. Normal register conflicts and insufficient execution unit credits are both zero. Each FMA reaches the FPU entry in 11 cycles, from receipt to retirement. [Per-frame Team State](results/head_states.csv) · [Stage Delay Distribution](results/stage_latency.csv)
 
-下表的前三项是同槽相邻发射间隔的不重叠分解，按同一批内的动态 FMA 对取平均。不同 warp 的等待可以发生在同一设备周期。最后一列采用全部活动槽，时间取各批首末 FMA 退休区间的并集，再除以 28,672 条 warp FMA。
+The first three items in the table are the non-overlapping decompositions of the issue intervals for adjacent slots, with averages taken over dynamic FMA pairs within the same batch. Waiting for different warps can occur within the same device cycle. The last column uses all active slots, and the time is taken as the union of the retirement intervals at the beginning and end of each batch of FMA operations, divided by 28,672 warps of FMA operations.
 
-| 消费 warp × 独立元素 | 后一条 FMA 尚未到队首 | 到队首后仅等 `fflags` | 发射握手 | 同槽平均发射间隔 | 核内计算批次的周期 / warp FMA |
+| Consumer warps × independent elements | Next FMA has not reached queue head | Waiting only on `fflags` at queue head | Issue handshake | Mean same-slot issue interval | Compute-batch cycles per warp FMA |
 | --- | ---: | ---: | ---: | ---: | ---: |
 | 2 × 4 | 6.911 | 11.587 | 1 | 19.498 | 9.863 |
 | 2 × 8 | 3.447 | 15.052 | 1 | 19.500 | 9.806 |
 | 4 × 4 | 6.814 | 12.174 | 1 | 19.988 | 5.188 |
 
-八元素版本让下一条 FMA 平均早约 3.46 拍到达队首，等标志释放的时间也增加了约 3.46 拍。同槽平均退休间隔为 19.498 和 19.499 拍。对比两 warp 的 28,544 和 28,608 对批内相邻 FMA，后一条没有一次能在前一条退休前发射。在这两组中，分别有 21,504 和 25,088 对直接观测到前一条 FMA 的写回 PC 在退休当拍释放标志。四 warp 对照中，同一 warp 仍受到这一约束，来自不同 warp 的工作却能交错推进。[发射间隔分解](results/issue_intervals.csv) · [退休与释放对齐](results/fflags_timing.csv) · [整核批次吞吐](results/core_rate.csv)
+The Eight-Element version allows the next FMA to reach the queue head approximately 3.46 picoseconds earlier. The time taken to release the flag also increases by approximately 3.46 picoseconds. The average retirement interval for the same slot is 19.498 and 19.499 picoseconds. Comparing two warps with 28,544 and 28,608 pairs of adjacent FMA within a batch, the latter never managed to fire before the former retired. In these two groups, 21,504 and 25,088 pairs directly observed the write-back PC of the previous FMA being released at the retirement time. In the comparison of four warps, the same warp still faces this constraint, while work from different warps can proceed in an alternating manner. [Launch Interval Decomposition](results/issue_intervals.csv) · [Retirement and Release Alignment](results/fflags_timing.csv) · [Per-core batch throughput](results/core_rate.csv)
 
-以 tile 4 的两 warp × 八元素为例，第二条 FMA 在第 407,559 拍已解码，第 407,561 拍到记分牌队首。前一条在第 407,570 拍退休；这条 FMA 随后在 407,571 拍就绪并发射，407,578 拍被 FPU 接受，407,589 拍退休。所有静态 PC 连续、没有中间循环控制指令的相邻 FMA 对中，后者均在前者退休之前或当拍已完成解码。这使我们能将指令供给和到队首后的等待区分开来。[逐条时间戳](results/timeline_sample.csv) · [含循环控制的取指分解](results/frontend_intervals.csv)
+Taking the tile 4 with two warps × eight elements as an example, the second FMA was decoded at frame 407,559, and reached the head of the scoreboard team at frame 407,561. The previous FMA retired at frame 407,570; this FMA became ready and fired at frame 407,571, was received by the FPU at frame 407,578, and retired at frame 407,589. All static PC continuous pairs of FMA pairs, with no intermediate loop control instructions, have the latter becoming ready before or after the previous FMA has completed decoding. This allows us to distinguish between instruction supply and waiting time after reaching the head of the team. [Item-by-item timestamps](results/timeline_sample.csv) · [Cyclic-controlled instruction decoding](results/frontend_intervals.csv)
 
-![同一 warp 中连续四条 FMA 的实测时间线](results/same_warp_timeline.png)
+![Measured time lines for four consecutive FMA operations in the same warp](results/same_warp_timeline.png)
 
-**核对。** 三组均正常排空，分别复现 660,314、663,522、620,184 个端到端周期；所有输出、双槽及标志检查均通过。每组配对了 28,672 条满 32 lane 的 warp FMA。重新链接后，原观察器的 121,606 / 114,750 / 115,150 条设备事件分别与各自先前的归档逐行一致。最初试跑发现队首 PC 取在寄存器输入端，遂改用锁存的输出 PC；以上表格全部采用修正后重新执行的结果。[2 × 4 校验](results/verify_w2e4.json) · [2 × 8 校验](results/verify_w2e8.json) · [4 × 4 校验](results/verify_w4e4.json)
+**Check.**   The three groups were all emptied normally. They each reproduced 660,314, 663,522, and 620,184 end-to-end cycles. All output, two-slot, and flag checks passed. Each group was paired with 28,672 full 32-lane warps for FMA. After re-linking, the 121,606 / 114,750 / 115,150 device events from the original observer were consistent with their respective previous archives. In the initial test, it was found that the head PC was taken from the register input, so the locked output PC was used instead. All tables above use the results of the corrected re-execution. [2 × 4 Verification](results/verify_w2e4.json) · [2 × 8 Verification](results/verify_w2e8.json) · [4 × 4 Verification](results/verify_w4e4.json)
 
-这轮测量定位了当前设计中的等待。若要估算放宽约束后的收益，需要单独实现与测试；一种后续方向是允许同一 warp 多条累积异常标志的算术指令同时在途，并在显式读取或清除浮点标志、改变舍入模式时保留正确的顺序。
+These measurements have identified any issues or delays in the current design. To estimate the benefits of relaxing these constraints, it’s necessary to conduct separate implementations and tests. Another approach is to allow multiple arithmetic instructions with the same warp to be executed simultaneously. This ensures that the correct order is maintained when explicitly reading or clearing floating-point flags, as well as when changing the rounding mode.
 
-## 信号与计数
+## Signals and Counting
 
-| 观测点 | 时间戳对应的硬件行为 |
+| Observation point | Hardware event at timestamp |
 | --- | --- |
-| 调度、取指与解码 | warp 调度器向输出缓冲写入该 PC，取指队列接收请求，指令端口接收请求，取指响应交给解码器，解码反馈解锁该 warp。 |
-| 记分牌队首、就绪、发射 | 逐拍观察当前队首 PC、已注册的可发射位和实际仲裁握手，同时记录普通寄存器、特殊寄存器以及执行单元队列的状态。 |
-| 操作数收集、分派 | 收集器接收指令、完成最后一次寄存器读，操作数包交给分派器。这些时刻用于区分记分牌所说的可发射和实际收齐操作数。 |
-| FPU 接收、退休 | FPU 单元接受请求的握手，以及这条满 32 lane 指令在原有提交探针上完成。 |
+| Scheduling, Instruction Fetching, and Decoding | The warp scheduler writes the PC to the output buffer. The instruction queue receives requests, the instruction port receives requests, and the instruction response is handed over to the decoder. The decoding feedback unlocks the corresponding warp. |
+| Scoreboard leader, ready, launch | Observe the current leader of the team, the registered emitters, and the actual arbitration handshake. Also, record the status of the general registers, special registers, and the execution unit queue. |
+| Operator collection, distribution | The collector receives the instructions, completes the last register read, and passes the operand packet to the dispatcher. These moments are used to distinguish between the actions described on the scoreboard, namely those that are considered “launchable” and those that have actually been completed. |
+| FPU receives, retires | The FPU unit accepts the requested handshake, and this 32-lane instruction is completed on the original submission probe. |
 
-按物理 warp、槽号、PC 和执行次序，把每条指令的各个观测点与原运行的提交记录匹配。**单条指令延迟**是它自己在两个阶段之间的时间；**同槽间隔**是两条相邻 FMA 经过同一阶段的时间差。间隔仅在同一 warp 的同一批 56 轮计算内取样；处理另一个 tile 或另一批数据带来的空档单独排除。多个 warp 的执行允许重叠。
+Match each observation point of each instruction with the original submission records, based on physical warps, slot numbers, PC, and execution order. **Single Instruction Delay** represents the time between two stages; **same-slot spacing** represents the time difference between two adjacent FMA operations that pass through the same stage. The intervals are only sampled within the same batch of 56 calculations in the same warp; gaps caused by processing another tile or another batch of data are excluded separately. Execution across multiple warps is allowed to overlap.
 
-这里的 `fflags` 是 RISC-V 浮点异常标志。Vortex 的 `VX_decode.sv` 把 FMADD 标为写特殊寄存器 `XREG_0`；使用动态舍入模式时还标为读 `XREG_1`。在 `VX_scoreboard.sv`，同一 warp 对特殊寄存器的读或写请求都会检查该寄存器是否被占用。该指令获准发射时会保留要写的位，写回时释放。探针分别记录了这两类特殊位、普通寄存器冲突、执行单元队列接近满的信号，以及释放发生的写回 PC。探针取自记分牌队首寄存器的输出端。[后端探针](prepare_observer.py) · [前端探针](front_end.py)
+The “`fflags`” here refers to the RISC-V floating-point exception flags. Vortex's `VX_decode.sv` function is marked as a write operation to the special register `XREG_0`. When the dynamic rounding mode is used, it is also marked as “Read `XREG_1`”. In `VX_scoreboard.sv`, any read or write operations to a particular register involving the same warp will be checked to see if the register is already in use. When this command is executed, the bits that need to be written will be retained. These bits will be released once the write operation is completed. The probes also recorded signals such as conflicts between special registers and ordinary registers, an approaching queue full condition in the execution unit, as well as writebacks to the PC after memory releases occurred. The probe is taken from the output terminal of the first storage device in the scoreboard team. [Backend Probes](prepare_observer.py)  ·  [Front-end Probes](front_end.py)
 
-## 复现
+## Reproduction
 
-从仓库根目录用 Python 3.10+ 执行。分析需要本目录的探针日志、校验记录，以及[上一轮](../eight_heavy56_ilp/results)的完整提交轨迹、反汇编和设备结果。
+Execute from the root directory of the repository using Python 3.10+. The analysis requires the probe logs, verification records from this directory, as well as the complete submission trace, disassembly, and device results of [The previous round](../eight_heavy56_ilp/results).
 
 ```bash
 p=experiments/kmu_placement/rtl/eight_heavy56_fma_trace
@@ -49,7 +49,7 @@ python3 "$p/analyze.py" "$p/results"
 python3 "$p/frontend_timing.py" "$p/results" --plot
 ```
 
-从头运行时先按[上一轮复现说明](../eight_heavy56_ilp/README.md#计时与复现)准备 Vortex v3.0 的 WSL/Linux 环境、设备镜像和双核 RTL 构建。下面的脚本保留该构建的模型对象，仅重新链接模拟器驱动。三路 RTL 可用 `--jobs 1` 串行运行。
+When running from scratch, prepare the Vortex v3.0 WSL/Linux environment, device images, and a dual-core RTL build using [Last round of reproducibility explanation](../eight_heavy56_ilp/README.md#timing-and-reproduction). The following script retains the model objects of this build and only relinks the simulator drivers. The three-way RTL can be run in `--jobs 1` serial mode.
 
 ```bash
 p=experiments/kmu_placement/rtl/eight_heavy56_fma_trace

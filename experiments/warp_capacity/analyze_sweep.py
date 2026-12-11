@@ -88,7 +88,7 @@ def main():
         scaling.append([f'{m}×{n}×{k}', f"{change(b16['cycles'], b8['cycles']):+.2f}%",
                         f"{change(p16['cycles'], p8['cycles']):+.2f}%"])
         traffic.append([f'{m}×{n}×{k}'] + [x['reads'] + x['writes'] for x in (b8, p8, b16, p16)])
-    peak_rows = [[x['hardware_warps'], '普通融合' if x['mode'] == 2 else 'PC 融合',
+    peak_rows = [[x['hardware_warps'], 'Conventional fusion' if x['mode'] == 2 else 'PC fusion',
                   x['peak']['live_warps'], x['peak']['started_live_ctas'],
                   x['peak']['fully_admitted_live_ctas'], x['peak']['all_warps_live_ctas']]
                  for x in residency]
@@ -111,71 +111,71 @@ def main():
             writer.writerow(list(key) + [c['chain'][name] for name in ('cycles', 'instructions', 'reads', 'writes')]
                             + [c['output_hash']])
 
-    report = f'''# Project 20：固定计算与访存资源的 8/16-warp 对照
+    report = f'''# Eight versus sixteen warp slots with fixed compute and memory resources
 
-## 结论
+## Conclusion
 
-本轮用相同 kernel 软件验证额外 warp 状态容量的影响。**32 个性能/正确性用例、4 个 debug 用例全部通过**。多 CTA 场景下，PC 融合在 16-warp 配置中比自身的 8-warp 配置减少约 17%–20% 的周期；相对普通融合的差距由约 19%–23% 缩小到 −2.6% 至 +1.0%。单 CTA 场景基本不变。
+This round of experiments used the same kernel software to verify the impact of additional warp state capacity. **All 32 performance/correctness cases and 4 debug cases have been passed**. In scenarios with multiple CTAs, PC fusion in a 16-warp configuration reduced the cycle time by approximately 17%–20% compared to its 8-warp configuration. The difference compared to conventional fusion decreased from approximately 19%–23% to −2.6% to +1.0%. The situation remained largely unchanged in single CTA scenarios.
 
-调度 trace 同时验证：普通融合中“一个 CTA 的所有 warp 同时存活”的峰值由 2 增至 4，PC 由 1 增至 3。结果支持先前多 CTA 退化与 warp 驻留资源、调度交错密切相关的判断，但不等于证明全部差距都由某一个 occupancy 数字解释。
+Scheduling trace verification: In conventional fusion, the peak value of "all warps of a single CTA surviving simultaneously" increased from 2 to 4, and the PC increased from 1 to 3. The results support the previous conclusions regarding the relationship between multi-CTA degradation and warp residency resources, as well as scheduling interleaving. However, they do not prove that all differences can be explained by a single occupancy number.
 
-## 1. 实验控制
+## 1. Experimental Control
 
-- 固定源码：Vortex v3.0，commit `{references['source_commit']}`，工具链 v3.0.1。
-- 独立构建：`build32-warp-capacity-8`、`build32-warp-capacity-16`，原构建与原始基线保留。
-- 固定 1 核、32 lanes/warp、issue width=4、4 TCU blocks、ALU/LSU/FPU 各 1 block、64 KiB LMEM，以及全部缓存配置；L2/L3 关闭。
-- NUM_WARPS 改为 16 时，默认 LSU pending size 会从 16 变为 32，AMO RS size 从 8 变为 16。因此本轮对两个配置均显式固定 `VX_CFG_LSU_PENDING_SIZE=16`、`VX_CFG_AMO_RS_SIZE=8`、`VX_CFG_LMEM_LOG_SIZE=16`。
-- 完整解析后的配置差异仅为 `VX_CFG_NUM_WARPS: 8→16`。8-warp 控制没有改变此前的任何解析配置项，且重现了先前相同用例的周期、请求数和输出 hash。
-- 采用上一轮已经验证的 `gemm_relu` 原样源码，普通融合为 4 warp/CTA，PC 为 4 compute + 1 loader。二者都融合 ReLU，使用双缓冲；未增加独立 activation warp。
-- 两个配置构建出的 **device kernel binary 哈希完全一致**：`{references['binary_sha256']}`。SimX driver 分别按对应配置构建，不混用。
+- Vortex v3.0 commit `{references['source_commit']}`, toolchain v3.0.1.
+- Independent construction: `build32-warp-capacity-8`, `build32-warp-capacity-16`, the original construction and the original baseline are retained.
+- Fixed 1 core, 32 lanes/warp, issue width=4, 4 TCU blocks, 1 block each for ALU/LSU/FPU, 64 KiB LMEM, and all cache configurations; L2/L3 disabled.
+- When NUM_WARPS is changed to 16, the default LSU pending size will change from 16 to 32, and the AMO RS size will change from 8 to 16. Therefore, this round will explicitly fix the values for both configurations: `VX_CFG_LSU_PENDING_SIZE=16`, `VX_CFG_AMO_RS_SIZE=8`, and `VX_CFG_LMEM_LOG_SIZE=16`.
+- The only configuration differences in the fully analyzed version are related to `VX_CFG_NUM_WARPS: 8→16`. The 8-warp control has not changed any of the previously analyzed configuration items, and it has reproduced the same cycle, number of requests, and output hash as the previous identical case.
+- Using the previously verified `gemm_relu` source code, the conventional fusion is set to 4 warps/CTA, with a PC of 4 compute + 1 loader. Both methods fuse ReLU, using double buffering; no additional independent activation warps are added.
+- Both configurations produced the **same device kernel binary**, SHA256 `{references['binary_sha256']}`. Each configuration used its own matching SimX driver.
 
-增加 hardware warp 会自然增加寄存器/上下文和调度状态容量。本实验固定的是计算单元、共享内存和显式访存队列，不是等面积、等寄存器总容量比较；没有测量 PPA。
+Increasing the hardware warp naturally increases the capacity of registers/context and scheduling states. In this experiment, the focus is on computing units, shared memory, and explicit memory access queues, rather than comparing equal areas or equal total register capacity. No PPA measurements were taken.
 
-## 2. 工作负载和正确性
+## 2. Workload and Correctness
 
-主 seed=1 覆盖单 CTA 的 64×32×64/256、8 CTA 的 128×128×64/256，以及 16 CTA 的 256×128×64/256。64×32×256 和 128×128×64 追加 seed=2026。
+The main seed=1 covers the 64×32×64/256 for a single CTA, the 128×128×64/256 for 8 CTAs, and the 256×128×64/256 for 16 CTAs. Additionally, the 64×32×256 and 128×128×64 scenarios have an extra seed=2026.
 
-输入、CPU reference、零行/零列、NaN sentinel 和精确数值检查均沿用上一轮。所有 shape/seed 下，两个执行方法和两个硬件配置的最终输出 hash 一致。4 个 debug 用例的周期、指令数和内存请求数也分别与对应普通运行一致。
+The input, CPU reference, zero rows/columns, NaN sentinels, and precise numerical checks remain the same as in the previous round. Under all shape/seed combinations, the final output hashes of the two execution methods and two hardware configurations are consistent. The cycles, instructions, and memory requests for the 4 debug cases are also the same as those for the corresponding normal runs.
 
-## 3. 周期结果
+## 3. Cycle Results
 
-下表为 seed=1 的模拟设备周期，越低越好。“PC 变化”指 PC/普通融合−1。
+The following table shows the simulation device cycles for seed=1. The lower the value, the better. "PC change" refers to PC/conventional fusion −1.
 
-{table(['M×N×K', '8w 普通融合', '8w PC', '8w PC 变化', '16w 普通融合', '16w PC', '16w PC 变化'], performance)}
+{table(['M×N×K', '8w conventional fusion', '8w PC', '8W PC Changes', '16w conventional fusion', '16w PC', '16W PC Changes'], performance)}
 
-将各方法自身的 16-warp 结果与其 8-warp 结果比较：
+Compare the 16-warp results of each method itself with its 8-warp results:
 
-{table(['M×N×K', '普通融合周期变化', 'PC 周期变化'], scaling)}
+{table(['M×N×K', 'conventional fusion Cycle Variation', 'PC Cycle Variation'], scaling)}
 
-单 CTA 没有额外的 CTA 并发机会，两种方法都仅有几个周期的差异。多 CTA 中 PC 获益明显更大；普通融合的变化较小，且不总是更快。这使“额外可驻留 warp 帮助 PC 隐藏等待”的解释比“增加了计算吞吐”更符合当前对照结果。
+The single CTA does not have additional CTA concurrency opportunities; both methods differ by only a few cycles. In multiple CTA scenarios, the PC benefits are significantly greater. The changes in conventional fusion are smaller, and they are not always faster. This makes the explanation of “additional resident warps helping PC to hide latency” more consistent with the current comparison results than the explanation of “increased computational throughput”.
 
-## 4. Trace：完整与部分入驻的 CTA
+## 4. Trace of full and partial CTA residency
 
-从既有 scheduler 的 `dispatch CTA warp` 和 `tmask=0` 退出事件重建 warp→CTA 归属。每个 trace 包含 8 个 CTA；普通融合各有 32 次 warp 分配/退出，PC 各有 40 次，全部配对且最终无残留。
+Reconstruct the warp→CTA attribution from the exit events of the existing schedulers, `dispatch CTA warp` and `tmask=0`. Each trace contains 8 CTA instances; in conventional fusion, there are 32 warp assignments/exits per instance, and 40 PC instances. All are paired and there are no remnants at the end.
 
-{table(['hardware warps', '方法', '峰值 live warp', '峰值已开始且未结束 CTA', '峰值全部 rank 曾入驻且未结束 CTA', '峰值全部 warp 同时存活 CTA'], peak_rows)}
+{table(['hardware warps', 'Method', 'Peak Live Warp', 'Peak has started and has not ended yet CTA', 'Peak rank: All ranks that have been occupied and not yet ended in CTA', 'Peak values survive simultaneously across all warps in CTA'], peak_rows)}
 
-dispatcher 是逐 warp 分配的，不会先原子预留一个 CTA 所需的全部 warp。一个 CTA 的部分 warp 退出后，其他 CTA 也可能提前入驻。因此“8 个 hardware warp 只能装一个 5-warp CTA”只适合作为完整 CTA 的容量直觉，不能解释为调度器绝不允许第二个 CTA 出现。
+The dispatcher allocates resources per warp, without reserving all warps required for a CTA atomically. Once some warps in a CTA exit, other CTA's may enter earlier. Therefore, the statement “8 hardware warps can only accommodate one 5-warp CTA” is only a intuitive estimate of the capacity of a complete CTA, and should not be interpreted as meaning that the scheduler never allows a second CTA to appear.
 
-上述不同峰值不一定发生于同一时刻，也不是时间平均 occupancy。dispatch 日志没有精确 cycle 字段，因此 CSV 的 `preceding_trace_cycle` 仅用于定位相邻 trace，峰值统计依据事件顺序，不据此计算平均驻留时间。
+The aforementioned different peak values do not necessarily occur at the same time, nor are they a time-average occupancy. The dispatch logs do not have an exact cycle field, so the `preceding_trace_cycle` in the CSV file is only used to locate adjacent traces. The peak statistics are based on the sequence of events, not calculated based on the average dwell time.
 
-## 5. 内存请求与动态执行
+## 5. Memory Requests and Dynamic Execution
 
-下表为全局内存 read+write 请求总数，包含数据、指令和栈访问；不直接当作 tensor 字节或能耗。
+The following table shows the total number of global memory read+write requests, including data, instruction, and stack accesses. It is not directly converted into tensor bytes or energy consumption.
 
-{table(['M×N×K', '8w 普通融合', '8w PC', '16w 普通融合', '16w PC'], traffic)}
+{table(['M×N×K', '8w conventional fusion', '8w PC', '16w conventional fusion', '16w PC'], traffic)}
 
-相同 kernel binary 仍可能因更多物理 warp 槽位首次初始化、调度交错和栈地址访问而执行不同数量的动态指令、产生不同请求。故这次干预是 warp 状态容量及其调度效果的整体变化，尚未将每项成本独立分解。
+The same kernel binary may execute a different number of dynamic instructions, and generate different requests due to the initial setup of more physical warp slots, scheduling interleaving, and stack address access. Therefore, this intervention is an overall change in the capacity of the warp state and its scheduling effects. The costs of each individual item have not been broken down separately.
 
-测量沿用已修正口径：核心周期/指令跨 launch 累计，内存计数每次 launch 重置。本批所有比较都是单次融合 kernel，不含主机调度间隔；未将先前分离 kernel 的缓存重置问题混入本轮对照。
+The measurement uses the corrected caliber: the core cycle/instruction is accumulated across launches, and the memory count is reset for each launch. All comparisons in this batch involve a single fused kernel, without any host scheduling intervals; the issue of resetting the cache from previously separated kernels was not included in this round of comparisons.
 
-## 6. 对项目方向的影响
+## 6. Impact on the project direction
 
-现在已有证据说明，手工 warp specialization 的有效性与可驻留 warp 资源相关。应继续保留 8-warp 课程基线和 16-warp 敏感性对照，不能仅挑选更有利配置报告加速，也不能把增加 warp 描述成没有硬件成本的优化。
+There is now evidence that the effectiveness of manual warp specialization is related to the availability of resident warp resources. It is important to continue maintaining a 8-warp baseline and a 16-warp sensitivity comparison. We should not focus solely on reports that suggest more advantageous configurations, nor should we present increasing warp descriptions as optimizations that do not incur any hardware costs.
 
-后续完整三阶段队列设计，应同时考虑 loader、compute、activation 的 warp 开销和 output tile 调度；普通融合仍是强对照。当前尚未实现独立 activation warp、跨核/L2 队列、KMU placement 或完整 WASP 编译器/RFQ。RTL parity、XRT 和 PPA 也未进行。
+The subsequent full three-stage queue design should take into account the warp overhead of loader, compute, and activation, as well as the output tile scheduling. Conventional fusion remains the primary approach. Currently, independent activation warp, cross-core/L2 queues, KMU placement, or a complete WASP compiler/RFQ have not been implemented. RTL parity, XRT, and PPA have also not been performed.
 
-## 7. 复现和文件
+## 7. Reproduction and Documentation
 
 ```bash
 python3 'experiments/warp_capacity/config_probe.py'
@@ -186,12 +186,12 @@ python3 'experiments/warp_capacity/run_sweep.py' --phase trace --warps 16
 python3 'experiments/warp_capacity/analyze_sweep.py'
 ```
 
-- `configurations.json`：自然配置变化、控制后的完整配置。
-- `analysis.json`、`measurements.csv`：汇总与逐例数据。
-- `residency_w*_v*.csv`：逐事件 warp/CTA 归属变化。
-- 原始 trace 已 gzip 压缩保留；日志、配置、源码和 device binary 快照路径见 `analysis.json`。
+- `configurations.json`: The fully configured state after natural configuration changes and subsequent control actions.
+- `analysis.json`, `measurements.csv`: Aggregates and processes data on a case-by-case basis.
+- `residency_w*_v*.csv`: Event-by-event warp/CTA ownership changes.
+- The original trace has been preserved in gzip format; the paths to the logs, configuration files, source code, and device binary snapshots are provided in `analysis.json`.
 
-本批仅新增实验脚本与独立构建，没有修改受版本控制的 RTL/SimX/原始 kernel 源码。
+This batch only includes new experimental scripts and standalone builds; the RTL/SimX/original kernel source codes that are under version control have not been modified.
 '''
     (HERE / 'RESULTS.md').write_text(report, encoding='utf-8')
     print(json.dumps(dict(runs=count, performance=performance, residency=peak_rows), ensure_ascii=False))

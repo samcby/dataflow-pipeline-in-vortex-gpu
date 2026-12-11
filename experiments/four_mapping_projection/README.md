@@ -1,49 +1,49 @@
-# 同一双投影负载的四种架构
+# Four mappings for the same two-projection workload
 
-输入 X 为 M×K，W₀ 与 W₁ 各为 K×32。按列并排存放两个权重，计算一次 64 列的 GEMM 和逐元素 ReLU，分别取得两个投影结果。所有映射读取完全相同的 FP16 行主序输入，使用 FP32 累加并写出 FP32。给定形状与种子时，输入、CPU 参考、输出哈希算法与前一轮 dual_projection 相同。
+Input X is of size M×K, and W₀ and W₁ are both of size K×32. The two weights are stored side by side in columns. For each iteration, 64 columns of GEMM and element-wise ReLU operations are performed, resulting in two projection results. All mappings read exactly the same FP16 row-major input. The results are accumulated in FP32 and written out as FP32. When the shape and seed are given, the input, CPU reference, output hashing algorithm, and the previous dual_projection are the same.
 
-项目已有的 unified_eval 设备 kernel.cpp 原样编译。host 改为接收 M，固定 N=64，并给 RTL 观察器设置输出范围。一个设备镜像包含四种映射；各次运行独立启动。
+The unified_eval device already exists in the project; kernel.cpp is compiled as is. The host is changed to receive M, with N fixed at 64, and the RTL observer is set to a specified output range. One device image includes four types of mappings; each run starts independently.
 
-| 架构 | 该负载上的调度与交接 |
+| Architecture | Scheduling and handoff for this workload |
 |---|---|
-| Arch 1 Separate | 两核依次执行输入打包、GEMM、ReLU 三个 kernel。打包后的 A/B 和完整的中间 C 均由 CPU 额外核查。 |
-| Arch 2 Fusion | 每核四个计算 warp，预取 A/B，计算 GEMM 后在寄存器中做 ReLU，写最终输出。 |
-| Arch 3 Intra-core | 两核各一个六 warp CTA：一个 loader、四个 GEMM warp、一个 ReLU warp。每个 CTA 内用单个 8 KiB 输出槽传 C。 |
-| Arch 4 Cross-core | Core 0 的四个 warp 计算全部 GEMM。Core 1 的一个有效 warp 经两槽软件队列逐 tile 读取 C 并做 ReLU。队列使用原版逐 tile READY/ACK。 |
+| Arch 1 Separate | The two cores execute the input packaging, GEMM, and ReLU processes in sequence. Both the packaged A/B and the complete intermediate C are additionally verified by the CPU. |
+| Arch 2 Fusion | Each core has four computing warps, prefetching A/B, performing the GEMM operation in registers, applying the ReLU function, and writing the final output. |
+| Arch 3 Intra-core | Two cores, each with one six-warp CTA: one loader, four GEMM warps, one ReLU warp. Within each CTA, data is transmitted using a single 8 KiB output slot. |
+| Arch 4 Cross-core | Core 0 has four warps that perform all GEMM calculations. Core 1 has one active warp that reads C tile by tile through two slot software queues and performs ReLU operations. The queues use the original tile-by-tile READY/ACK mechanism. |
 
-每行块的两个 32 列 tile 分别对应两个投影。Arch 2 与 Arch 3 采用奇偶输出 tile 分派，因此每颗核恰好负责一个投影。前一轮“每核一个独立投影”在本形状下已由 Arch 2 表示。其微基准使用单独的程序镜像，正式四方比较统一取本实验的同镜像结果。
+Each of the two 32-column tiles in each row corresponds to one projection. Arch 2 and Arch 3 use parity output tile allocation, so each core is responsible for exactly one projection. The previous approach of “one independent projection per core” has been represented by Arch 2 in this shape. The microbenchmarks use a separate program image, and the results from this experiment are used for unified comparison across all four shapes.
 
-## 8 个 tile 的四方结果
+## Four-way comparison at eight tiles
 
-固定 M = 256、每个投影输出 32 列、种子为 1。两种后端都实测了 K = 64 和 256。下表列出各次 kernel 从启动到排空的周期之和，越少越好。四种映射和两种后端均逐元素匹配 CPU。K = 64 的输出哈希均为 15982145734980563749，与此前双投影实验同输入的结果相符。K = 256 的输出哈希均为 7505571522461297445。
+Fixed M = 256, 32 columns per projection output, seed is 1. Both backends have tested K = 64 and 256. The table below lists the sum of cycles from startup to emptying for each kernel; the fewer, the better. All four mappings and both backends match CPU element by element. The output hash for K = 64 is 15982145734980563749, which is consistent with the results of the previous dual-projection experiment. The output hash for K = 256 is 7505571522461297445.
 
-| K | 后端 | Arch 1 Separate | Arch 2 Fusion | Arch 3 Intra-core | Arch 4 Cross-core |
+| K | Backend | Arch 1 Separate | Arch 2 Fusion | Arch 3 Intra-core | Arch 4 Cross-core |
 |---:|---|---:|---:|---:|---:|
 | 64 | Timing SimX | 66,143 | **27,834** | 36,918 | 67,982 |
 | 64 | Verilated RTL | 68,967 | **27,843** | 37,041 | 397,612 |
 | 256 | Timing SimX | 191,130 | 85,772 | **77,076** | 164,578 |
 | 256 | Verilated RTL | 195,642 | 87,415 | **72,102** | 510,889 |
 
-Arch 1 有三个 kernel。RTL 从第一次启动到最后一次排空的完整跨度，在 K = 64 和 K = 256 时分别为 **92,512** 和 **227,482** 周期。另三种映射各运行一个 kernel，跨度等于上表数值。按完整跨度比较，K = 64 时 Arch 2 最快，K = 256 时 Arch 3 最快。
+Arch 1 has three kernels. The complete span from the first startup to the last emptying period in RTL is **92,512** cycles for K = 64 and **227,482** cycles for K = 256. The other three mappings each run one kernel, with the span equal to the values in the above table. Comparing the complete spans, Arch 2 is the fastest for K = 64, and Arch 3 is the fastest for K = 256.
 
-两组 RTL 实验中，Arch 1 至 3 在两颗核上的 TCU 发射数相等。K = 64 时每核 2,048 次，K = 256 时每核 8,192 次。Arch 4 的所有发射都来自 Core 0，各为 4,096 次和 16,384 次。L2 扫描在其执行区间内分别活跃了 317,368 周期（79.8%）和 333,457 周期（65.3%）。按投影划分最终输出时，两颗核均可承担 GEMM。原版 Arch 4 按运算阶段划分工作，每个中间 tile 都需要跨核交接。
+In both sets of RTL experiments, Arches 1 to 3 had equal number of TCU issues on both cores. When K = 64, each core emitted 2,048 issues; when K = 256, each core emitted 8,192 issues. Arch 4's all-issues came from Core 0, with 4,096 and 16,384 issues respectively. L2 scanning was active for 317,368 cycles (79.8%) and 333,457 cycles (65.3%) during its execution. When divided by projection, both cores could handle GEMM operations. The original Arch 4 was divided by computational stages, and each intermediate tile required cross-core communication.
 
-额外 SimX 扫描覆盖 M = 128、256、512，K = 64 或 256，种子为 1 和 2026。六组形状中，三个 K=64 配置均由 Arch 2 领先，三个 K=256 配置均由 Arch 3 领先。每组的两个种子周期相同，全映射哈希一致。[全部实测数据](results/cycles.csv)
+Additional SimX scans cover M = 128, 256, 512, with K = 64 or 256, and seeds of 1 and 2026. Among the six groups of configurations, three K=64 configurations were led by Arch 2, and three K=256 configurations were led by Arch 3. The two seeds in each group are the same, and the full mapping hash is consistent. [All measured data](results/cycles.csv)
 
-## 时间与检查
+## Time and Inspection
 
-`device_cycles` 是每个 kernel 执行窗口的周期之和。SimX 取主核 MCYCLE 增量，RTL 取观察器检测到的每对 RUN_BEGIN 和 RUN_END busy=0 之差。RTL 另提供 `rtl_first_launch_to_final_idle`，从首次 RUN_BEGIN 到末次 RUN_END，计入三个 kernel 之间由测试驱动程序产生的模拟时间，包括阶段间设备计数器读取与再次提交。输出回读和 CPU 校验都在最后一次排空之后。该跨度衡量此程序的设备时间线，CPU 墙钟时间另计。SimX 日志只记录单次 kernel 的周期，故此列留空。各后端内使用相同 M、K 和种子比较。
+`device_cycles` is the sum of the cycles for each kernel's execution window. SimX takes the increment of the main kernel's MCYCLE, while RTL takes the difference between each pair of RUN_BEGIN and RUN_END detected by the observer, with busy=0. RTL also provides `rtl_first_launch_to_final_idle`, which counts the simulation time generated by the test driver between the first RUN_BEGIN and the last RUN_END, including device counter reads and re-submissions between stages. The output includes both readback and CPU verification, all after the last empty cycle. This span measures the device timeline of this program, with the CPU wall clock time calculated separately. SimX logs only the cycles for a single kernel, so this column is left blank. The same M, K, and seed comparisons are used within each backend.
 
-| RTL Arch 1 | 打包 | GEMM | ReLU | 执行窗口之和 | 窗口间隔之和 | 首次启动至最终空闲 |
+| RTL Arch 1 | Packing | GEMM | ReLU | Sum of kernel windows | Gaps between windows | First launch to final idle |
 |---|---:|---:|---:|---:|---:|---:|
 | K = 64 | 21,883 | 32,294 | 14,790 | 68,967 | 23,545 | 92,512 |
 | K = 256 | 81,340 | 99,486 | 14,816 | 195,642 | 31,840 | 227,482 |
 
-每次运行需通过逐元素 CPU 参考、stage 核放置、tile 数、打包数据、原始 GEMM、队列槽和序号的相应检查。汇总工具还验证全映射输出哈希相同，并与已有双投影对照相同形状和种子的哈希比对。额外流量字段保留在原始日志中，正式比较使用设备周期。
+Each run requires corresponding checks for element-by-element CPU reference, stage core placement, number of tiles, packed data, original GEMM, queue slots, and sequence numbers. The summarization tool also verifies that the fully mapped output hash is the same, and compares it with the hash of the existing double projection, using the same shape and seed. Additional flow fields are retained in the original log, and the formal comparison uses device cycles.
 
-## 复现
+## Reproduction
 
-使用本项目既有的 Ubuntu-22.04 WSL 环境，从本目录运行：
+Use the existing Ubuntu-22.04 WSL environment of this project, and run from this directory:
 
 ~~~bash
 bash run.sh build
@@ -53,4 +53,4 @@ bash run.sh rtlsim 256 256 1 separate fused intra split
 python3 summarize.py
 ~~~
 
-M、K、种子和映射列表是命令行参数。原始 RTL 长流观察器要求输出 tile 数至少为 8 且为 4 的倍数；这里只使用其启动和空闲时间戳，不使用基于旧 128 列输出布局的逐 tile 定位信息。[设备周期汇总](results/cycles.csv) · [分阶段周期](results/stages.csv) · [程序哈希](results/build.sha256)
+M, K, the seed, and the mapping list are command-line parameters. The original RTL long-stream observer requires that the number of tiles be at least 8 and a multiple of 4; here, only their startup and idle timestamps are used, not the per-tile positioning information based on the old 128-column output layout. [Summary of Device Cycles](results/cycles.csv) · [Stage-based Cycle](results/stages.csv) · [Program Hash](results/build.sha256)

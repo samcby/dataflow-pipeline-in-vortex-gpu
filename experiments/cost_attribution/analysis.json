@@ -29,7 +29,7 @@
       "aw": 0,
       "reserve": 0,
       "seed": 1,
-      "label": "普通融合",
+      "label": "Conventional fusion",
       "cycles": 242342,
       "trace": "/mnt/d/UCLA_Master/CS 254A/project/logs/cost_w8_trace_20261103T083044Z/m256_n128_k256_g4_v2_a0_r0_s1_i0.trace.log.gz",
       "detail": {
@@ -130,7 +130,7 @@
       "aw": 0,
       "reserve": 0,
       "seed": 1,
-      "label": "两阶段",
+      "label": "Two-stage",
       "cycles": 280850,
       "trace": "/mnt/d/UCLA_Master/CS 254A/project/logs/cost_w8_trace_20261103T083044Z/m256_n128_k256_g4_v3_a0_r0_s1_i1.trace.log.gz",
       "detail": {
@@ -248,7 +248,7 @@
       "aw": 0,
       "reserve": 1,
       "seed": 1,
-      "label": "两阶段+C共享内存往返",
+      "label": "Two-stage + C round trip through shared memory",
       "cycles": 291333,
       "trace": "/mnt/d/UCLA_Master/CS 254A/project/logs/cost_w8_trace_20261103T083044Z/m256_n128_k256_g4_v9_a0_r1_s1_i2.trace.log.gz",
       "detail": {
@@ -375,7 +375,7 @@
       "aw": 0,
       "reserve": 1,
       "seed": 1,
-      "label": "两阶段+2闲置warp+join7",
+      "label": "Two-stage + 2 idle warps + join7",
       "cycles": 268179,
       "trace": "/mnt/d/UCLA_Master/CS 254A/project/logs/cost_w8_trace_20261103T083044Z/m256_n128_k256_g4_v7_a0_r1_s1_i3.trace.log.gz",
       "detail": {
@@ -509,7 +509,7 @@
       "aw": 2,
       "reserve": 0,
       "seed": 1,
-      "label": "三阶段 A2/U4",
+      "label": "Three-stage A2/U4",
       "cycles": 285096,
       "trace": "/mnt/d/UCLA_Master/CS 254A/project/logs/cost_w8_trace_20261103T083044Z/m256_n128_k256_g4_v4_a2_r0_s1_i4.trace.log.gz",
       "detail": {
@@ -653,7 +653,7 @@
       "aw": 2,
       "reserve": 0,
       "seed": 1,
-      "label": "三阶段 A2，提前等待C槽",
+      "label": "Three-stage A2, early wait for C slot",
       "cycles": 313471,
       "trace": "/mnt/d/UCLA_Master/CS 254A/project/logs/cost_w8_trace_20261103T083044Z/m256_n128_k256_g4_v8_a2_r0_s1_i5.trace.log.gz",
       "detail": {
@@ -793,7 +793,7 @@
       "aw": 0,
       "reserve": 0,
       "seed": 1,
-      "label": "普通融合",
+      "label": "Conventional fusion",
       "cycles": 381134,
       "trace": "/mnt/d/UCLA_Master/CS 254A/project/logs/cost_w8_trace_20261103T083044Z/m256_n128_k256_g1_v2_a0_r0_s1_i6.trace.log.gz",
       "detail": {
@@ -879,7 +879,7 @@
       "aw": 2,
       "reserve": 0,
       "seed": 1,
-      "label": "三阶段 A2/U4",
+      "label": "Three-stage A2/U4",
       "cycles": 267631,
       "trace": "/mnt/d/UCLA_Master/CS 254A/project/logs/cost_w8_trace_20261103T083044Z/m256_n128_k256_g1_v4_a2_r0_s1_i7.trace.log.gz",
       "detail": {
@@ -1005,7 +1005,7 @@
       "aw": 0,
       "reserve": 0,
       "seed": 1,
-      "label": "普通融合",
+      "label": "Conventional fusion",
       "cycles": 85592,
       "trace": "/mnt/d/UCLA_Master/CS 254A/project/logs/cost_w16_trace_20261103T082753Z/m256_n128_k64_g2_v2_a0_r0_s1_i0.trace.log.gz",
       "detail": {
@@ -1096,7 +1096,7 @@
       "aw": 0,
       "reserve": 0,
       "seed": 1,
-      "label": "两阶段",
+      "label": "Two-stage",
       "cycles": 83192,
       "trace": "/mnt/d/UCLA_Master/CS 254A/project/logs/cost_w16_trace_20261103T082753Z/m256_n128_k64_g2_v3_a0_r0_s1_i1.trace.log.gz",
       "detail": {
@@ -1203,7 +1203,7 @@
       "aw": 0,
       "reserve": 1,
       "seed": 1,
-      "label": "两阶段+C共享内存往返",
+      "label": "Two-stage + C round trip through shared memory",
       "cycles": 81976,
       "trace": "/mnt/d/UCLA_Master/CS 254A/project/logs/cost_w16_trace_20261103T082753Z/m256_n128_k64_g2_v9_a0_r1_s1_i2.trace.log.gz",
       "detail": {
@@ -1317,7 +1317,7 @@
       "aw": 0,
       "reserve": 1,
       "seed": 1,
-      "label": "两阶段+2闲置warp+join7",
+      "label": "Two-stage + 2 idle warps + join7",
       "cycles": 84915,
       "trace": "/mnt/d/UCLA_Master/CS 254A/project/logs/cost_w16_trace_20261103T082753Z/m256_n128_k64_g2_v7_a0_r1_s1_i3.trace.log.gz",
       "detail": {
@@ -1440,7 +1440,7 @@
       "aw": 1,
       "reserve": 0,
       "seed": 1,
-      "label": "三阶段 A1/U4",
+      "label": "Three-stage A1/U4",
       "cycles": 80423,
       "trace": "/mnt/d/UCLA_Master/CS 254A/project/logs/cost_w16_trace_20261103T082753Z/m256_n128_k64_g2_v4_a1_r0_s1_i4.trace.log.gz",
       "detail": {
@@ -1572,7 +1572,7 @@
       "aw": 1,
       "reserve": 0,
       "seed": 1,
-      "label": "三阶段 A1，提前等待C槽",
+      "label": "Three-stage A1, early wait for C slot",
       "cycles": 95761,
       "trace": "/mnt/d/UCLA_Master/CS 254A/project/logs/cost_w16_trace_20261103T082753Z/m256_n128_k64_g2_v8_a1_r0_s1_i5.trace.log.gz",
       "detail": {
@@ -1701,7 +1701,7 @@
       "aw": 0,
       "reserve": 0,
       "seed": 1,
-      "label": "普通融合",
+      "label": "Conventional fusion",
       "cycles": 94183,
       "trace": "/mnt/d/UCLA_Master/CS 254A/project/logs/cost_w16_trace_20261103T082753Z/m256_n128_k64_g1_v2_a0_r0_s1_i6.trace.log.gz",
       "detail": {
@@ -1787,7 +1787,7 @@
       "aw": 1,
       "reserve": 0,
       "seed": 1,
-      "label": "三阶段 A1/U4",
+      "label": "Three-stage A1/U4",
       "cycles": 119460,
       "trace": "/mnt/d/UCLA_Master/CS 254A/project/logs/cost_w16_trace_20261103T082753Z/m256_n128_k64_g1_v4_a1_r0_s1_i7.trace.log.gz",
       "detail": {
@@ -1923,7 +1923,7 @@
         "aw": 0,
         "reserve": 0,
         "seed": 1,
-        "label": "普通融合+末尾join4",
+        "label": "Conventional fusion + final join4",
         "cycles": 248911,
         "trace": "/mnt/d/UCLA_Master/CS 254A/project/logs/cost_capacity_w8_trace_20261103T084222Z/m256_n128_k256_g4_v10_a0_r0_s1_i0.trace.log.gz",
         "detail": {
@@ -2030,7 +2030,7 @@
         "aw": 0,
         "reserve": 0,
         "seed": 1,
-        "label": "普通融合+1闲置warp+join5",
+        "label": "Conventional fusion + 1 idle warp + join5",
         "cycles": 357772,
         "trace": "/mnt/d/UCLA_Master/CS 254A/project/logs/cost_capacity_w8_trace_20261103T084222Z/m256_n128_k256_g4_v11_a0_r0_s1_i1.trace.log.gz",
         "detail": {
@@ -2143,7 +2143,7 @@
         "aw": 0,
         "reserve": 0,
         "seed": 1,
-        "label": "普通融合+末尾join4",
+        "label": "Conventional fusion + final join4",
         "cycles": 85869,
         "trace": "/mnt/d/UCLA_Master/CS 254A/project/logs/cost_capacity_w16_trace_20261103T084351Z/m256_n128_k64_g2_v10_a0_r0_s1_i0.trace.log.gz",
         "detail": {
@@ -2240,7 +2240,7 @@
         "aw": 0,
         "reserve": 0,
         "seed": 1,
-        "label": "普通融合+1闲置warp+join5",
+        "label": "Conventional fusion + 1 idle warp + join5",
         "cycles": 88337,
         "trace": "/mnt/d/UCLA_Master/CS 254A/project/logs/cost_capacity_w16_trace_20261103T084351Z/m256_n128_k64_g2_v11_a0_r0_s1_i1.trace.log.gz",
         "detail": {

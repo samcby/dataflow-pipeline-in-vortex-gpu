@@ -93,81 +93,81 @@ def main():
             writer.writerow(list(key) + [c['chain'][x] for x in ('launches', 'cycles', 'instructions', 'reads', 'writes')]
                             + [c['coverage'][x] for x in ('positive', 'negative', 'zero')] + [c['output_hash']])
 
-    report = f'''# Project 20：GEMM→ReLU 与融合对照
+    report = f'''# GEMM followed by ReLU: separate kernels and fusion
 
-## 范围与结论
+## Scope and findings
 
-本轮新增正负混合输入下的 GEMM→ReLU 实验，比较普通双缓冲 GEMM 后接独立 ReLU、普通融合，以及独立 loader/compute 的融合版本。另加入 grid-stride ReLU，降低独立 activation 的 CTA 管理开销。
+This round of experiments focuses on the GEMM→ReLU process under both positive and negative mixed inputs. It compares the fusion version with independent ReLU and conventional fusion after the standard double-buffer GEMM, as well as the version with independent loader/compute. Additionally, grid-stride ReLU is introduced to reduce the CTA management overhead of independent activations.
 
-最终 **{len(cases)} 次主机应用运行、{launches} 次 kernel launch 全部通过**。普通融合在全部 6 个主配置中优于经过 grid-stride 优化的分离执行。PC 融合在单 CTA 的 64×32×256 中优于普通融合约 8.77%，第二个输入 seed 复现同样周期；其余主配置仍较慢。结果说明收益依赖 workload 与 CTA 资源分配。
+All **{len(cases)} host runs and {launches} kernel launches passed**. Conventional fusion beat separate execution with grid-stride ReLU in all six primary configurations. Producer–consumer (PC) fusion used about 8.77% fewer cycles than conventional fusion on a single CTA at 64×32×256. A second input seed reproduced the cycle count. PC fusion was slower in the remaining primary configurations, illustrating the dependence on workload and CTA resources.
 
-## 1. 固定平台与实现
+## 1. Hardware configuration and implementation
 
-- Vortex v3.0 commit `{runs['matrix']['source_commit']}`，工具链 v3.0.1，正常时序 SimX。
-- 1 核、8 hardware warps、32 lanes/warp、issue width=4、4 TCU blocks、64 KiB LMEM；L2/L3 关闭。硬件配置沿用上一批。
-- 新应用为 `tests/regression/gemm_relu`，使用已有 `build32-pipeline`；旧应用和原始基线保留，RTL/SimX 实现未修改。
-- 同一个 device module 包含 `gemm_base`、`gemm_pc`、`relu_k`、`relu_grid_stride`。各执行方法使用同一份 binary、相同输入和相同 buffer 分配顺序。
-- 普通 GEMM 每 CTA 4 warp，PC 为 4 compute + 1 loader。两者都使用两组 A/B 共享内存缓冲；PC 沿用上一批通过验证的位运算索引及 ready/free 排空协议。
-- `mode=0` 为无激活 GEMM 控制；`mode=1` 为分离执行；`mode=2` 为普通融合；`mode=3` 为 PC 加融合激活。普通融合与 PC 融合均在完成整个 K 归约后，对 accumulator 执行 fmax，再存最终结果。本批没有独立 activation warp。
-- 独立 ReLU 为 out-of-place C→Y，128 threads/CTA。默认版本每线程一个元素；grid-stride 版本限制为两个 CTA，通过循环覆盖所有元素。
+- Vortex v3.0 commit `{runs['matrix']['source_commit']}`, toolchain v3.0.1, standard timing SimX.
+- 1 core, 8 hardware warps, 32 lanes/warp, issue width=4, 4 TCU blocks, 64 KiB LMEM; L2/L3 disabled. The hardware configuration follows the previous batch.
+- The new application uses `tests/regression/gemm_relu`, leveraging the existing `build32-pipeline`; the old application and the original baseline remain unchanged. The RTL/SimX implementations are not modified.
+- The same device module contains `gemm_base`, `gemm_pc`, `relu_k`, and `relu_grid_stride`. Each execution method uses the same binary, the same input, and the same buffer allocation order.
+- The ordinary GEMM has 4 warps per CTA, with a PC of 4 compute + 1 loader. Both use two sets of A/B shared memory buffers. The PC follows the bitwise indexing and ready/free emptying protocols used in the previous validated batch.
+- `mode=0` represents the non-activated GEMM control; `mode=1` represents the separate execution; `mode=2` represents the conventional fusion; `mode=3` represents the PC plus activated fusion. Both conventional fusion and PC fusion perform fmax on the accumulator after completing the entire K reduction, and then store the final result. This batch does not have an independent activation warp.
+- The independent ReLU operation is performed out-of-place, from C→Y. With 128 threads per CTA, the default version has one element per thread. The grid-stride version limits it to two CTA, but all elements are covered through loops.
 
-## 2. 正确性：输入真正触发 ReLU
+## 2. Correctness checks using mixed-sign inputs
 
-A/B 元素从 `[-16,16]/16` 取值，同时固定零行、零列。输入可由 FP16 精确表示，乘积和 K≤256 的累加在 FP32 中也可精确表示。CPU 使用整数点积除以 256 得到 reference，因此所有输出采用精确数值比较，无须放宽浮点容限；正负零按数值相等处理。
+The A/B elements are taken from `[-16,16]/16`, while the zero rows and columns are fixed. The input can be precisely represented in FP16, and the summation of products with K≤256 can also be precisely represented in FP32. The CPU uses integer dot products divided by 256 to obtain the reference value. Therefore, all outputs are compared using precise numerical comparisons, without the need to relax the floating-point tolerance. Positive and negative zeros are treated as equal in value.
 
-每个用例都包含正输出、负输出及零输出。分离版本额外下载并校验中间 C，确认 GEMM 本身正确；融合版本检查最终 ReLU 输出。所有 ReLU 版本的输出 hash 在相同 shape/seed 下完全一致。输出预置 NaN sentinel，未写回的元素会触发检查失败。
+Each case includes positive output, negative output, and zero output. Separate versions are downloaded additionally to verify the intermediate C, ensuring that GEMM itself is correct; the fused version checks the final ReLU output. The output hashes of all ReLU versions are completely consistent under the same shape/seed. A NaN sentinel is set as a pre-set value; elements that are not written back will trigger a check failure.
 
-覆盖 M×N×K 为 64×32×16/48/64/256、128×128×64/256；在 64×32×48、64×32×256、128×128×64 上追加 seed=2026，主 seed=1。
+The M×N×K architecture covers resolutions of 64×32×16/48/64/256, 128×128×64/256. For 64×32×48, 64×32×256, and 128×128×64, a seed of 2026 is added, with a main seed of 1.
 
-## 3. 测量口径：核心与 uncore 计数器不同
+## 3. Measurement windows for core and uncore counters
 
-源码确认 `sim/simx/core.cpp` 中核心 MPM counters 跨 launch 累计保留；`sim/simx/processor.cpp` 的全局内存统计在每次 run/reset 时清零。cache tags 也在 launch reset 时清空。event profiling 的 start/end_ns 则来自主机时钟。
+Source code confirmation: The MPM counters in `sim/simx/core.cpp` are accumulated across launches; the global memory statistics in `sim/simx/processor.cpp` are cleared at each run/reset. The cache tags are also cleared during launch reset. The start/end_ns for event profiling are derived from the host clock.
 
-因此每个 kernel 完成后，先读取核心周期/指令和全局内存读写请求，再启动下一 kernel：
+Therefore, after each kernel is completed, the core cycle/instructions and global memory read/write requests are read first, and then the next kernel is started:
 
-- 第一阶段的核心计数从 0 起算，第二阶段核心计数用后一次快照减去前一次快照。
-- 内存请求数按各次 launch 的计数相加。
-- 整链核心周期必须等于最后一次核心累计快照；分析脚本逐例核对该不变量。
+- The core count in the first stage starts at 0. In the second stage, the core count is calculated by subtracting the value of the previous snapshot from the value of the current snapshot.
+- The number of memory requests is added together for each launch.
+- The entire chain core cycle must equal the last cumulative snapshot of the core; the analysis script checks this invariant for each core individually.
 
-这里报告的是 **模拟设备执行周期之和**，包含每次 kernel 的启动与排空，但不含主机提交间隔。分离 kernel 的缓存状态不跨 launch 保留，因此这些结果不能直接当作真实 GPU 的 warm-cache 端到端延迟。
+The report presented here is for **Sum of simulation device execution cycles**. It includes the startup and cleanup of each kernel, but does not include the host submission intervals. The cache states of the kernels are not retained across launches, so these results cannot be directly used as the end-to-end latency of the warm-cache on the actual GPU.
 
-初版统计曾将累计核心快照直接相加，重复计入 GEMM。发现后按上述源码语义修正，并重新完成全部正式比较；`counter_semantics=core-delta_uncore-per-launch_v2` 是最终记录标识。旧 smoke 和首次 matrix 日志仅用于排错，未混入下表。
+In the initial statistics, the cumulative core snapshots were directly added together, with repeated calculations using GEMM. After discovery, the corrections were made according to the source code semantics, and all formal comparisons were re-performed. `counter_semantics=core-delta_uncore-per-launch_v2` is the final record identifier. The old smoke and the first matrix logs were only used for debugging purposes and were not included in the table below.
 
-## 4. 设备周期对照
+## 4. Device Cycle Comparison
 
-下表主 seed=1，周期越低越好。最后两列均为周期变化，负值表示改善。
+The primary seed value in the table is 1. The lower the cycle, the better. The last two columns represent periodic changes; negative values indicate improvement.
 
-{table(['M×N×K', '分离 ReLU', '分离 grid-stride', '普通融合', 'PC 融合', '普通融合 vs 优化分离', 'PC vs 普通融合'], performance)}
+{table(['M×N×K', 'Separate ReLU', 'Separate grid-stride', 'Conventional fusion', 'PC fusion', 'conventional fusion vs. Optimized Separation', 'PC vs. conventional fusion'], performance)}
 
-单 CTA 的 64×32×256，普通融合为 20,825 cycles，PC 为 18,999；第二个 seed 同样为 20,825/18,999。该用例中有较长的 K 循环，可供加载和计算重叠，而且没有第二个 CTA 的并发机会可被额外 loader 挤占。这是与观察一致的解释，尚未完成独立因果分解。
+The 64×32×256 CTA has an average fusion time of 20,825 cycles, with a PC of 18,999. The second seed also results in 20,825/18,999 cycles. This case involves longer K cycles, allowing for overlapping loading and computation. There is no chance of the second CTA's concurrency being occupied by an additional loader. This is consistent with observations, and independent causal decomposition has not yet been completed.
 
-128×128 对应 8 个 CTA：PC 的 5-warp CTA 在当前 8-warp 核心上的 warp 容量上限为 1 CTA，而普通 4-warp CTA 为 2 CTA。多 CTA 下 PC 仍落后，这与上一轮资源对照的方向一致。
+The 128×128 corresponds to 8 CTA's. The 5-warp CTA of the PC has a maximum warp capacity of 1 CTA on the current 8-warp cores, while a regular 4-warp CTA has a capacity of 2 CTA's. The PC still lags behind with multiple CTA's, which is consistent with the previous round of resource comparisons.
 
-## 5. 激活自身开销与普通融合
+## 5. Activation overhead and conventional fusion
 
-{table(['M×N×K', '纯 GEMM cycles', '融合新增 cycles', '融合新增指令', '独立 ReLU cycles', 'grid-stride ReLU cycles'], activation)}
+{table(['M×N×K', 'Pure GEMM cycles', 'Newly added cycles in fusion', 'New Fusion Instructions', 'Independent ReLU cycles', 'grid-stride ReLU cycles'], activation)}
 
-普通融合在单 CTA 中额外执行 64 条 warp 指令，在 8 CTA 中增加 512 条，对应每个计算 warp 的 16 个 accumulator 元素各执行一次 fmax。独立 ReLU 需要另外一轮调度、load/store 和 kernel/CTA 管理。grid-stride 明显降低了这些管理成本，但仍需读取中间矩阵并写最终输出。
+In a single CTA, conventional fusion performs an additional 64 warp instructions. In an 8-CTA configuration, this increases to 512 warp instructions, meaning that each of the 16 accumulator elements of each computational warp is executed once, with fmax being applied. Independent ReLU operations require an additional round of scheduling, load/store, and kernel/CTA management. The grid-stride approach significantly reduces these management costs, but it is still necessary to read intermediate matrices and write the final output.
 
-这里的纯 GEMM 控制和普通融合写入相同最终输出地址。分离执行先写 C，再写 Y，额外缓冲地址可能影响访存时序；所有方法均分配 C/Y，未将少分配一个 buffer 的布局变化混入融合比较。
+Here, pure GEMM operations and conventional fusion operations produce results that are written to the same final output address. When executing the instructions separately, write C first, then Y. The additional buffer address may affect the memory access timing; All methods allocate C/Y resources proportionally. No adjustments are made to the layout to account for the reduction in the number of buffers required during the fusion process.
 
-## 6. 内存流量
+## 6. Memory Traffic
 
-数字为 SimX 全局内存计数器的请求数，包含指令、栈和数据请求。不能将全部差值直接解释为中间 tensor 字节，也不据此推算能耗。
+The numbers represent the number of requests to the SimX global memory counter, including instructions, stack, and data requests. The total difference should not be directly interpreted as intermediate tensor bytes, nor should it be used to calculate energy consumption.
 
-{table(['M×N×K', '优化分离 read', '优化分离 write', '普通融合 read', '普通融合 write', 'PC read', 'PC write', '消除的逻辑 C write+read 字节'], traffic)}
+{table(['M×N×K', 'Optimized Separate Read', 'Optimized Separation Write', 'conventional fusion', 'conventional fusion', 'PC read', 'PC write', 'Eliminated Logic C Write+Read Bytes'], traffic)}
 
-融合消除了完整中间 C 的一次写与一次读：64×32 时为 16 KiB，128×128 时为 128 KiB 的逻辑 tensor 传输。实际物理请求还受到缓存、代码和栈访问影响。
+The fusion eliminates the need for single writes and reads of the entire intermediate C: 16 KiB for 64×32, and 128 KiB for 128×128. The actual physical requests are also affected by cache, code, and stack access.
 
-128×128×64 中，PC 的读写请求少于普通融合，但周期更长。数据传输、计算重叠和 CTA 并发需要一起评估。
+In a 128×128×64 configuration, the read and write requests for the PC are fewer than those in a conventional fusion, but the cycle is longer. Data transfer, computational overlap, and CTA concurrency need to be evaluated together.
 
-## 7. 下一批值得验证的方向
+## 7. Questions for follow-up experiments
 
-优先研究 warp 资源分配：保持 issue width、TCU/FPU/LSU 数量与 LMEM 不变，比较两种执行方法在 8/16 hardware warp 配置下的变化，检查多 CTA 差距是否收敛。此实验需要单独构建并重新确认全部有效配置，尚未执行。
+Priority research on warp resource allocation: Maintain the issue width, TCU/FPU/LSU quantities, and LMEM unchanged. Compare the changes in both execution methods under 8/16 hardware warp configurations. Check whether the differences due to multiple CTAs converge. This experiment requires the separate construction and reconfirmation of all valid configurations; it has not yet been executed.
 
-独立 activation warp 暂不直接视作收益来源：当前 ReLU 很轻，普通融合已经便宜。后续若加入真正的 activation 阶段，应明确测量交接成本；更重的算子链或 GEMM→activation→GEMM 才可能提供更多可隐藏的工作。跨核/L2 和 RTL parity 仍待后续。
+The independent activation warp is not currently considered a source of benefit: the current ReLU is very lightweight, and conventional fusion is already cost-effective. If a true activation phase is added in the future, the transfer costs should be clearly measured. A heavier operator chain, such as GEMM→activation→GEMM, might provide more hidden opportunities for optimization. Cross-core/L2 and RTL parity remain to be addressed in the future.
 
-## 8. 文件与复现
+## 8. Files and Reproduction
 
 ```bash
 python3 'experiments/gemm_relu/run_relu.py' --phase matrix
@@ -176,11 +176,11 @@ python3 'experiments/gemm_relu/run_relu.py' --phase validation
 python3 'experiments/gemm_relu/analyze_relu.py'
 ```
 
-源码镜像在本目录 `gemm_relu/`；`analysis.json` 包含日志路径和汇总，`measurements.csv` 保存逐例数据。正式批次日志目录分别为：
+The source code images are located in this directory: `gemm_relu/`. `analysis.json` contains the log paths and summaries. `measurements.csv` stores the data for each individual case. The official batch log directories are as follows:
 
-{chr(10).join('- `' + run['logs'] + '`' for run in runs.values())}
+{chr(10).join('- [`' + Path(run['logs']).name + '`](../../archive/logs/gemm_relu/' + Path(run['logs']).name + '/)' for run in runs.values())}
 
-本轮是 kernel 软件/运行时 API 层实验；验证范围为 SimX，未声称已通过 RTL、XRT、FPGA 或 PPA 验证。
+This round of experiments is conducted at the kernel software/run-time API layer; the validation scope is SimX. It is not claimed to have been validated through RTL, XRT, FPGA, or PPA methods.
 '''
     (HERE / 'RESULTS.md').write_text(report, encoding='utf-8')
     print(json.dumps(dict(host_runs=len(cases), kernel_launches=launches, performance=performance), ensure_ascii=False))

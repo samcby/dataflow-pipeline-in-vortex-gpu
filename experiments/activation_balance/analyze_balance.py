@@ -28,9 +28,9 @@ def table(headers, rows):
 
 def name(case):
     if case['mode'] == 2:
-        return '普通融合'
+        return 'Conventional fusion'
     if case['mode'] == 3:
-        return '两阶段'
+        return 'Two-stage'
     return f"A{case['activation_warps']}/U{case['unroll']}"
 
 
@@ -159,85 +159,85 @@ def main():
             for c in run['cases']:
                 writer.writerow([w, phase] + [c[n] for n in FIELDS]
                     + [c['chain'][n] for n in ('cycles', 'instructions', 'reads', 'writes')] + [c['smem'], c['output_hash']])
-    report = f'''# Project 20：activation 工作分配与循环组织实验
+    report = f'''# Activation warp allocation and loop unrolling
 
-本批完成 {summary['successful_simx_executions']} 次 timing SimX 运行，全部通过精确 CPU reference、正负/零值覆盖与输出 hash 检查。三阶段采用两个 activation warp 并展开四组元素后，大幅缩小了与两阶段的差距，但仍没有超过本批两阶段强基线。当前结论只覆盖单个 persistent CTA。
+All {summary['successful_simx_executions']} timing SimX runs passed exact CPU-reference checks, covered positive, negative and zero values, and passed output-hash checks. With two activation warps and four-way element unrolling, the three-stage pipeline narrowed the gap to the two-stage baseline. The baseline remained faster in this single-persistent-CTA study.
 
-## 1. 研究问题与控制条件
+## 1. Research Questions and Control Conditions
 
-上一轮三阶段实际发生阶段重叠，但比两阶段慢。本批分别改变 activation warp 数和循环展开，检查负载分配与指令组织能否改善结果。
+The previous round of three-phase actual execution phase overlapped, but it was slower than the two-phase approach. This batch changes the activation warp number and cycle expansion, and we will check whether load distribution and instruction organization can improve the results.
 
-- 固定 Vortex v3.0 commit `{reference['source_commit']}`、工具链 v3.0.1。
-- 1 核、32 lanes、issue width=4、4 TCU blocks，ALU/LSU/FPU 各 1 block；64 KiB LMEM、LSU pending=16、AMO RS=8，L2/L3 关闭。主实验为 16 hardware warp，额外做 8-warp 对照。
-- 新应用 `tests/regression/activation_balance` 保留普通融合、两阶段和三阶段。原 `persistent_pipeline` 应用及结果未覆盖。普通融合继续支持跨输出 tile 的 A/B 预取。
-- 计算仍为 4 warp，加载仍为 1 warp。三阶段的 activation 为 1/2 warp，CTA 总计为 6/7 warp。更多 activation warp 没有增加 FPU/LSU block 数，但增加每 CTA 使用的 warp 上下文。
-- 每个输出 tile 为 64×32；M=64，N=32×tile 数，K=16/64。A/B 深度固定为 2。C 队列深度 1/2 对应每 CTA 14/22 KiB SMEM；普通融合与两阶段为 6 KiB。
+- Vortex v3.0 commit `{reference['source_commit']}`, toolchain v3.0.1.
+- 1 core, 32 lanes, issue width=4, 4 TCU blocks; 1 block each for ALU/LSU/FPU; 64 KiB of LMEM, LSU pending=16, AMO RS=8, L2/L3 disabled. The main experiment consists of 16 hardware warps, with an additional 8-warp control group.
+- New application `tests/regression/activation_balance` retains conventional fusion, two-stage, and three-stage methods. The original application `persistent_pipeline` and its results are not covered. Conventional fusion continues to support A/B prefetch across output tiles.
+- The computation still requires 4 warps, and the loading still requires 1 warp. The three-stage activation requires 1/2 warp, and the total CTA requires 6/7 warps. Additional activation warps do not increase the number of FPU/LSU blocks, but they do increase the number of warps used per CTA context.
+- Each output tile is 64×32 in size. M=64, N=32×number of tiles used, K=16/64. The A/B depth is fixed at 2. The queue depth of C is 1/2, which corresponds to 14/22 KiB of SMEM per CTA. The average size of a fused file, considering both single-phase and two-phase formats, is 6 KiB.
 
-`A1/U4` 表示一个 activation warp，每次外层循环处理四组、每组每 lane 一个元素。它是编译期循环展开，没有把 SIMD 宽度扩大四倍。当前 tile 的元素数能被 `32 × activation_warps × unroll` 整除，因此展开没有越界尾部。
+`A1/U4` represents an activation warp. Each outer loop processes four groups, with one element per group per lane. This is a compile-time loop unrolling, and the SIMD width is not expanded by four times. The number of elements in the current tile is divisible by `32 × activation_warps × unroll`, so there is no out-of-bounds at the end of the unrolling.
 
-输出 ready/free 的参与者同步改为 `4 + activation_warps`；输入 ready/free 仍为 5。两个 activation warp 处理互不重叠的行，全部完成后才释放 C 槽位。沿用 BAR 的 LSU drain 语义，保留尾部排空。
+The participants for the "ready/free" state have been changed to `4 + activation_warps`; the input "ready/free" remains at 5. The two activation warps process non-overlapping rows, and the C slots are released only after all processing is complete. The LSU drain semantics from BAR are retained, with trailing empty slots preserved.
 
-## 2. 公平性与正确性
+## 2. Fairness and Correctness
 
-全部阶段与资源配置的源码哈希一致，8/16-warp 和 debug/normal 的 device binary 哈希也一致。普通融合和两阶段的全部六个形状均精确重现上一轮周期、指令、全局请求计数及输出 hash。
+The source code hashes for all stages and resource configuration are consistent. The device binaries for 8/16-warp and debug/normal are also consistent in hash. The conventional fusion and two-stage methods accurately reproduce all six shapes from the previous cycle, instructions, global request counts, and output hash.
 
-新三阶段循环为模板化分配实现，与上一轮的函数布局/代码生成略有区别；其新基线应使用本轮 `A1/U1`，不能将相对上一轮的微小变化归因于 warp 数。本轮主要改善均通过同一新应用内的对照衡量。
+The new three-stage cycle is a method of template-based allocation, which differs slightly from the previous round of function layout/code generation. The new baseline should use the current round’s `A1/U1` values. Any slight changes compared to the previous round should not be attributed to the number of warps used. All of these improvements in this round were measured against a baseline within the same new application.
 
-输入仍为 `[-16,16]/16` 的精确 FP16 数值，CPU 用整数点积再除以 256，包含零行/零列和正负结果。输出预填 NaN 检查漏写。主矩阵 36 例，smoke 6 例，阶段位置/seed/队列控制 14 例，8-warp 对照 6 例，关键重复 12 例，debug trace 4 例。
+Input still the exact FP16 value of `[-16,16]/16`. The CPU uses integer dot products and divides by 256, including zero rows/columns and positive/negative results. Output pre-fills NaN for missing checks. 36 main matrices, 6 smoke cases, 14 stage position/seed/queue control cases, 6 8-warp comparisons, 12 key repetitions, and 4 debug trace cases.
 
-## 3. 主实验周期
+## 3. Device cycles for the primary comparison
 
-16 hardware warp、C depth=1、seed=1。周期越低越好。
+16 hardware warps, C depth=1, seed=1. The lower the cycle, the better.
 
-{table(['输出 tiles', 'K', '普通融合', '两阶段', 'A1/U1', 'A1/U4', 'A2/U1', 'A2/U4'], matrix)}
+{table(['Output Tiles', 'K', 'Conventional fusion', 'Two-stage', 'A1/U1', 'A1/U4', 'A2/U1', 'A2/U4'], matrix)}
 
-5 个输出 tile、K=64 的资源与指令对照：
+5 Output Tiles, K=64 Resources and Instruction Comparison:
 
-{table(['组织', 'CTA warps', 'SMEM bytes', 'cycles', 'instructions', '周期 vs 两阶段'], focus)}
+{table(['Mapping', 'CTA warps', 'SMEM bytes', 'cycles', 'instructions', 'Cycle vs Two-Stage'], focus)}
 
-改变 activation warp 数和循环展开都能降低此三阶段原型的周期。循环展开在 5-tile、K=64 下减少 1200 条已退休指令，两个 warp 本身则略增加总指令数，但明显缩短执行周期。结果支持阶段并行度和循环组织值得优化；没有逐周期隔离调度、访存等待与代码生成的因果份额。
+Changing the activation warp number and cycle expansion can reduce the cycle time of this three-stage prototype. Cycle expansion reduces the number of retired instructions by 1200 for 5-tile, K=64 configuration. The two warps themselves slightly increase the total number of instructions, but significantly shorten the execution cycle. It is worth optimizing the parallel degree of the support phase and the cycle organization. There is no causal relationship between cycle-by-cycle isolation scheduling, memory access latency, and code generation.
 
-## 4. ReLU 放在哪里
+## 4. Where is ReLU placed?
 
-额外对照在四个 compute warp 内对 accumulator 执行 ReLU，再通过相同 C 队列交给输出 warp；输出 warp 只读共享内存并写全局内存。最终仍验证相同 GEMM→ReLU 输出，并没有删除最终计算。
+In four compute warps, the accumulator performs ReLU operations. The results are then passed to the output warp through the same C queue. The output warp reads from the read-only shared memory and writes to the global memory. Ultimately, the same GEMM→ReLU output is verified, and no final calculations are discarded.
 
-{table(['组织', 'consumer ReLU cycles', 'producer ReLU + consumer copy cycles', '周期变化'], producer)}
+{table(['Mapping', 'consumer ReLU cycles', 'producer ReLU + consumer copy cycles', 'Cyclic Variation'], producer)}
 
-移动 ReLU 没有稳定改善，不能认为当前开销主要来自单条 fmax。这个对照同时改变算术位置和调度关系，不能当成纯 FPU 延迟或纯共享内存开销的精确测量。输入搬运、完整 C tile 的共享内存存取、最终输出和握手都仍然存在。
+Moving the ReLU does not result in a stable improvement. It cannot be assumed that the current overhead mainly comes from a single fmax operation. This comparison also changes the arithmetic positions and scheduling relationships, and should not be considered as an exact measurement of pure FPU latency or pure shared memory overhead. Input handling, shared memory access for a complete C tile, final output, and handshake operations still exist.
 
-## 5. 队列与 hardware warp 对照
+## 5. Queues and Hardware Warps
 
-展开版的 C depth=1/2：
+Expanded version of the C depth=1/2 architecture:
 
-{table(['K', '组织', 'depth1 cycles', 'depth2 cycles', '周期变化'], depth_rows)}
+{table(['K', 'Mapping', 'depth1 cycles', 'depth2 cycles', 'Cyclic Variation'], depth_rows)}
 
-depth2 增加 8 KiB SMEM；本批没有改变三阶段仍慢于两阶段的结论。不能把输出队列深度当作阶段并行度的替代。
+depth2 increases by 8 KiB in SMEM; this batch does not change the conclusion that the three-stage approach is still slower than the two-stage approach. The output queue depth cannot be used as a substitute for stage parallelism.
 
-固定同一 CTA 工作量的 16/8 hardware warp 对照：
+Comparison of 16/8 hardware warps for fixing the same CTA workload:
 
-{table(['组织', '16 hardware warp cycles', '8 hardware warp cycles'], capacity)}
+{table(['Mapping', '16 hardware warp cycles', '8 hardware warp cycles'], capacity)}
 
-当前所有 CTA 均只需 4/5/6/7 warp，8-warp 配置足以容纳它们。这里只检查单 CTA 对硬件 warp 容量的敏感性，不代表多个 CTA 的驻留结果，也不是等面积比较。
+All current CTA's only require 4/5/6/7 warps. An 8-warp configuration is sufficient to handle them. This only examines the sensitivity of a single CTA to hardware warp capacity. It does not represent the results of multiple CTAs residing together, nor is it an equal-area comparison.
 
-## 6. 重复与 trace
+## 6. Repetition and trace
 
-以下同配置观测包含主矩阵、两次额外重复及对应 debug 运行；所有相同配置的 core/memory 计数均一致。第二个 seed 单独通过正确性检查。
+The following configuration includes the main matrix, two additional repetitions, as well as corresponding debug operations. All cores/memory configurations are consistent with each other. The second “seed” passes the correctness check individually.
 
-{table(['组织', '同配置观测次数', 'min cycles', 'median cycles', 'max cycles'], repeat_rows)}
+{table(['Mapping', 'Number of Observations with the Same Configuration', 'min cycles', 'median cycles', 'max cycles'], repeat_rows)}
 
-{table(['组织', 'DXA transfers', 'WGMMA events', 'FMIN_MAX events', 'activation span median', '下一 compute 窗口内 activation events', '同 tick 数之和'], [[a['label'], a['dxa_transfers'], a['wgmma_events'], a['activation_events'], a['activation_span_median'], a['activation_events_in_next_compute_window'], a['same_cycle_with_next_compute']] for a in activities])}
+{table(['Mapping', 'DXA transfers', 'WGMMA events', 'FMIN_MAX events', 'activation span median', 'Activation events within the next compute window', 'Sum of the same ticks'], [[a['label'], a['dxa_transfers'], a['wgmma_events'], a['activation_events'], a['activation_span_median'], a['activation_events_in_next_compute_window'], a['same_cycle_with_next_compute']] for a in activities])}
 
-每个版本都执行相同数量的 DXA、WGMMA 和 ReLU 事件。每个输出 tile 的 activation 均在该 tile 全部 K 归约之后开始；按 warp 内顺序分组，并检查事件总数。窗口见 `activity_a*_u*.csv`。
+Each version executes the same number of DXA, WGMMA, and ReLU events. The activation for each output tile begins after all K reductions in that tile have been completed. The events are grouped by order within each warp, and the total number of events is checked. See `activity_a*_u*.csv` for the window details.
 
-activation span 是首末 FMIN_MAX 事件之间的跨度，包含访存、指令依赖和调度等待；不是纯 FPU 延迟、完整 epilogue 时间或硬件利用率。窗口重叠和同 tick 事件是实际重叠的证据，不是单独的性能收益证明。
+The activation span is the duration between the first and last FMIN_MAX events, including memory access, instruction dependencies, and scheduling waits. It does not include pure FPU delays, the complete epilogue time, or hardware utilization. Window overlap and events occurring at the same tick are evidence of actual overlap, not separate proofs of performance benefits.
 
-## 7. 范围与下一步
+## 7. Range and Next Steps
 
-这批实验表明，先前三阶段的大幅退化有相当部分可以通过 activation 工作分配和循环组织改善；但轻量 ReLU 仍未证明值得从 accumulator 融合路径拆出。普通融合/两阶段避免了额外完整 C tile 的共享内存交接，仍是重要对照。
+These experiments show that a significant portion of the severe degradation in the first three stages can be improved through better activation work distribution and cycle organization. However, the lightweight ReLU has yet to be proven to be worth separating from the accumulator fusion path. The standard fusion/two-stage approach avoids the additional shared memory transfers required by the complete C tile, and remains an important comparison.
 
-下一批优先从单 CTA 扩到多个 persistent CTA，在 8/16 hardware warp 下检查 A2/U4 的改善是否能抵消每 CTA 从 5 增至 7 warp 的驻留成本；每个 CTA 仍需连续处理多个输出 tile。也可以延长 K 或 tile 序列，观察填充/排空成本与计算量的关系，再选择更重后处理或更细粒度输出块作为扩展。完成这些核内对照后，再扩展跨核队列/KMU placement。本轮没有修改上游 RTL/SimX，没有重跑此前超时的 RTL build，因此没有新增 RTL、XRT 或 PPA 结论。
+The next priority is to expand from a single CTA to multiple persistent CTA. Under 8/16 hardware warps, it will be checked whether the improvements in A2/U4 can offset the cost increase of 5 to 7 warps per CTA. Each CTA still needs to continuously process multiple output tiles. The length of the K or tile sequence can also be extended to observe the relationship between filling/emptying costs and computational complexity. Then, a more intensive post-processing or finer-grained output blocks can be chosen for expansion. After completing these internal comparisons, the cross-core queue/KMU placement can be expanded. No changes were made to the upstream RTL/SimX this round, and no RTL, XRT, or PPA conclusions were added due to no previous RTL builds being rerun.
 
-## 8. 复现与文件
+## 8. Reproduction and Documentation
 
 ```bash
 python3 'experiments/activation_balance/run_balance.py' --phase smoke --warps 16
@@ -249,7 +249,7 @@ python3 'experiments/activation_balance/run_balance.py' --phase capacity --warps
 python3 'experiments/activation_balance/analyze_balance.py'
 ```
 
-新源码镜像位于 `activation_balance/`，生成过程在 `prepare_sources.py`；旧源码哈希不符时停止。运行脚本保存逐例命令、源码、device binary/dump、完整有效配置与压缩 trace。`measurements.csv` 为全部逐例计数，`analysis.json` 保存验证后的汇总和日志路径。
+The new source code image is located at `activation_balance/`, and the generation process is at `prepare_sources.py`; it stops when the old source code hash does not match. The script runs to save the command for each instance, source code, device binary/dump, complete valid configuration, and compressed trace. `measurements.csv` represents the total number of instances, and `analysis.json` saves the verified summary and log path.
 '''
     (HERE / 'RESULTS.md').write_text(report, encoding='utf-8')
     print(json.dumps(dict(cases=summary['successful_simx_executions'], focus=focus,

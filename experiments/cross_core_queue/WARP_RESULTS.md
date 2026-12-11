@@ -1,42 +1,42 @@
-# 双核 warp 协作搬运 8 KiB tile
+# Cooperative warp transfers of 8 KiB tiles between two cores
 
-Vortex v3.0 SimX 中，生产者和消费者各用一个完整 warp 后，双槽队列的稳态周期从原标量程序的 240,563.92 降至 10,527.42 cycles/tile。以下比较使用同一套双核、同 cluster、共享 L2、关闭私有 D-cache 的配置。全部 14 次启动均通过，实测生产者位于 core 0，消费者位于 core 1。
+In Vortex v3.0 SimX, when both the producer and consumer use a complete warp each, the steady-state cycle of the two-slot queue is reduced from 240,563.92 cycles/tile in the original scalar program to 10,527.42 cycles/tile. The following comparison uses the same configuration with dual cores, the same cluster, shared L2 cache, and disabled private D-cache. All 14 runs were successful, with the producer located in core 0 and the consumer in core 1.
 
-## 活跃 lane 数如何影响吞吐
+## How the number of active lanes affects throughput
 
-每轮 2,048 个 32 位字，每次启动运行 32 轮。每个 lane 从自己的编号起步，以活跃 lane 数为步长处理元素。32 lane 时每个 lane 正好处理 64 个字。稳态周期取同一消费者完成第 8 轮到完成第 32 轮的设备周期差，除以 24。
+Each round processes 2,048 32-bit words, with 32 rounds running at a time. Each lane starts from its own number, and the elements are processed in steps equal to the number of active lanes. With 32 lanes, each lane processes exactly 64 words. The steady-state cycle is calculated as the difference in device cycles from the 8th round to the 32nd round completed by the same consumer, divided by 24.
 
-| 内核 | 每核活跃 lane | 双槽稳态 cycles/tile |
+| Kernel | Active lanes per core | Two-slot steady-state cycles/tile |
 |---|---:|---:|
-| 上一轮标量程序 | 1 | 240,563.92 |
-| 本轮协作程序 | 1 | 280,196.92 |
-| 本轮协作程序 | 8 | 36,613.88 |
-| 本轮协作程序 | 16 | 19,206.25 |
-| 本轮协作程序 | 32 | 10,527.42 |
+| The previous round of scalar programs | 1 | 240,563.92 |
+| This round of collaborative programs | 1 | 280,196.92 |
+| This round of collaborative programs | 8 | 36,613.88 |
+| This round of collaborative programs | 16 | 19,206.25 |
+| This round of collaborative programs | 32 | 10,527.42 |
 
-原程序的设备二进制哈希及两次启动的计数均复现了前一轮记录。本轮程序增加了显式 warp 同步、leader 广播和分 lane 校验记录。使用新程序的单 lane 对照，比原程序多耗时 16.48%。因此，实际替换前后的吞吐比为 **22.85×**，同一新二进制从 1 到 32 个活跃 lane 的吞吐比为 **26.62×**。两个种子和一次同种子复跑得到相同的 32-lane 主测周期。
+The binary hash of the original program's device and the count of two startup attempts replicated the previous record. This round of the program included explicit warp synchronization, leader broadcast, and lane-level verification records. Using the new program's single lane comparison, it took 16.48% more time. Therefore, the actual throughput ratio before and after the replacement is **22.85×**. The throughput ratio for the same new binary across 1 to 32 active lanes is **26.62×**. Both seeds and one run with the same seed yielded the same 32-lane main test cycle.
 
-## 槽数、首轮延迟与正确性
+## Slot count, first-round latency and correctness
 
-| 槽数 | 32 lane 首轮 cycles | 32 lane 稳态 cycles/tile |
+| Slots | First-round cycles (32 lanes) | Steady-state cycles/tile (32 lanes) |
 |---:|---:|---:|
 | 1 | 19,166 | 17,642.13 |
 | 2 | 18,997 | 10,527.42 |
 | 4 | 19,159 | 10,528.46 |
 
-首轮从消费者预读完成、即将发布 start 时开始计时。单槽改为双槽后，稳态周期下降 40.33%，两槽与四槽约差 1 cycle/tile。双槽空载时，1 lane 和 32 lane 分别为 1,556.88 和 1,701.67 cycles/item，主要收益出现在需要生成、传递和核验载荷时。各项周期均包含轮询、校验和测量代码。
+The timing starts when the first round of consumer pre-reading is completed and the release is imminent. After changing from a single slot to a dual slot, the steady-state cycle decreases by 40.33%. There is approximately a 1 cycle/tile difference between two slots and four slots. When the dual slot is idle, the number of cycles per item for 1 lane is 1,556.88, and for 32 lanes, it is 1,701.67. The main benefits occur when generating, transmitting, and verifying the payload. All cycles include polling, verification, and measurement code.
 
-- 只有 lane 0 轮询原子标志，并向参与的 lane 广播结果。生产者写完后全组执行 fence 和 CTA barrier，再由 lane 0 发布 ready。消费者读完并记录校验和后按相同顺序发布 ack。每个 CTA 只含一个 warp。设备反汇编中两处发布均可核对 fence、vx_bar 和 amoswap.w.aqrl 的顺序。
-- 消费者逐字核对种子、轮次和元素位置。主机独立计算每轮每个 lane 的期望和，还检查两端每个 lane 的处理总数、最终 ready/ack、未启用 lane 的哨兵和完成轮数。所有错误计数为零。额外的 37 字测试让 5 个 lane 多处理一个字，覆盖了末轮部分 lane 有效的情况。
-- 下一项工作是启用 DXA/TCU 后先验证原队列，再在同一硬件配置上比较“双核平分 tile，各自做融合 GEMM–ReLU”与“一核 GEMM、另一核逐 tile 做 ReLU”。当前有效配置中的 DXA 和 TCU 均关闭，当前吞吐比只适用于本交接微基准。
+- Only lane 0 polls the atomic flag and broadcasts the result to the participating lanes. After the producer finishes writing, a fence and CTA barrier are executed for the entire group, followed by the release of the ready status by lane 0. Consumers read the data, record the verification, and then release the ack in the same order. Each CTA contains only one warp. In the device disassembly, the order of the fence, vx_bar, and amoswap.w.aqrl can be verified from both releases.
+- Consumers carefully verify the seeds, rounds, and element positions. The host independently calculates the expected values for each lane in each round. It also checks the total number of operations per lane on both ends, the final ready/ack status, the sentinels of uninitialized lanes, and the number of rounds completed. All errors are counted to zero. The additional 37-word test allows 5 lanes to process one more word, covering the case where some lanes are still active in the last round.
+- The next step is to verify the original queue of tasks after enabling the DXA/TCU module. Then, we will compare the performance of two different algorithms: “using two cores to handle different tiles simultaneously, with each core responsible for performing GEMM-ReLU calculations”; and “using one core for GEMM calculations, while the other core handles ReLU calculations per tile”. We will compare the results across the same hardware configuration. Both DXA and TCU are disabled in the current configuration. The current throughput value is only applicable to this specific transfer micro-reference.
 
-## 复现与数据
+## Reproduction and data
 
-沿用上一轮的 WSL/Linux 工具链，从本目录运行。两种应用共享同一个 SimX 配置，脚本先核对标量设备二进制哈希。也可以对已有的 `warp_results` 单独执行汇总命令。
+Following the previous round of WSL/Linux toolchain, run from this directory. Both applications share the same SimX configuration. The script first checks the binary hash of the scalar devices. It is also possible to execute the summary command on the existing `warp_results` individually.
 
 ```bash
 bash run_warp.sh /tmp/project20-warp-handoff
 python3 summarize_warp.py /tmp/project20-warp-handoff
 ```
 
-[全部测量与原始日志索引](warp_results/measurements.csv) · [有效配置](warp_results/effective_flags.txt) · [两份设备二进制哈希](warp_results/kernels.sha256) · [设备端实现](warp_tile_queue/kernel.cpp)
+[All Measurements and Original Log Indexes](warp_results/measurements.csv)  ·  [Effective Configuration](warp_results/effective_flags.txt)  ·  [Two sets of device binary hashes](warp_results/kernels.sha256)  ·  [Implementation on the device side](warp_tile_queue/kernel.cpp)

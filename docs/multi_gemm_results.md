@@ -1,33 +1,33 @@
-# 双核上的多 GEMM 分工
+# Mapping multiple GEMMs to two cores
 
-本文件记录最初的两方实验。相同任务在 Arch 1–4 上的完整运行、更新的双缓冲基线、RTL 两种计时口径和原始数据见[四种架构的配对实测](four_mapping_multi_gemm.md)。
+This note covers the initial two-way experiments. The [matched four-way study](four_mapping_multi_gemm.md) reports all four mappings, the updated double-buffered baseline, both RTL timing windows and the underlying data.
 
-这组小实验区分两个问题。两个独立投影可以直接分核；相邻线性层也可以分核，但必须传递中间激活。后一种保留了 Project 20 的 Arch 4 交接路径，用来检验真正的跨核流水。所有对照都给基线使用两颗核。这里的 RTL 数字来自 Verilated Vortex，计时从设备启动到空闲，包含最后排空。
+Independent projections can run on separate cores. Assigning consecutive layers to separate cores also divides the GEMM work, but requires transferring the intermediate activation. This second case exercises the Arch 4 pipeline. Every baseline uses two cores. RTL measurements use Verilated Vortex device cycles from launch to idle, including final drain.
 
-## 同一输入、两个独立投影
+## Two independent projections of the same input
 
-计算 `ReLU(XW₀)` 和 `ReLU(XW₁)`，每个投影输出 32 列。两个权重矩阵按列拼接，每种映射均只启动一次相同的 kernel。按行分核时每颗核处理一半输入行并完成两个投影；按投影分核时每颗核处理所有行并完成一个投影。两种方案的每核 TCU 发射数相等。
+Compute `ReLU(XW₀)` and `ReLU(XW₁)`, each with 32 output columns. The weight matrices are concatenated by column, and both mappings launch the same kernel once. Under row partitioning each core computes both projections for half the input rows. Under projection partitioning each core computes one projection for all rows. Both mappings issue the same number of TCU operations per core.
 
-| RTL 输入尺寸 M × K | 两核按行分工 | 一核一个投影 | 周期减少 |
+| RTL input size M × K | Row partition (cycles) | One projection per core (cycles) | Cycle reduction |
 |---|---:|---:|---:|
 | 256 × 64 | 30,966 | 27,628 | 10.78% |
 | 512 × 64 | 55,668 | 50,683 | 8.95% |
 | 512 × 256 | 175,523 | 172,351 | 1.81% |
 
-这三个实测点支持按投影分工。两路结果互不依赖，核间无需 READY/ACK。本布局中，一核一个投影恰好对应原 Fusion 的奇偶 tile 分派。相对另一个平衡行分派节省的时间展示了 tile 归属和访问顺序的影响；具体缓存贡献未做消融。[代码、SimX 与 RTL 原始结果](../experiments/dual_projection/README.md)
+Assigning one projection to each core wins at all three tested points. The branches are independent and require no READY/ACK. With this layout, projection ownership coincides with fusion's existing even/odd tile assignment. The comparison measures the effect of ownership and access order. No separate cache ablation was performed. [Source, SimX and RTL results](../experiments/dual_projection/README.md)
 
-## 有数据依赖的两层 MLP
+## A dependent two-layer MLP
 
-令 X 为 M × K₁，W₁ 为 K₁ × 32，W₂ 为 32 × 32，输出为 `ReLU(ReLU(XW₁) W₂)`。两层都用 WGMMA，FP16 乘法输入、FP32 累加，中间激活进入第二次乘法前转为 FP16。每个 64 行块都有完整的 32 列隐藏激活，可独立交接。该子图取自 Kitsune 论文 Fig. 8(b) 的连续线性层思路；这里实现固定双核的两阶段片段。[Kitsune 论文](https://doi.org/10.1145/3777466)
+Let X be M × K₁, W₁ be K₁ × 32 and W₂ be 32 × 32. The output is `ReLU(ReLU(XW₁) W₂)`. Both layers use WGMMA with FP16 inputs and FP32 accumulation. The intermediate activation is converted to FP16 before the second GEMM. Each 64-row tile contains all 32 hidden columns and can be handed off independently. This fixed two-core fragment follows the consecutive linear layers in [Kitsune, Fig. 8(b)](https://doi.org/10.1145/3777466).
 
-- **两核按 tile**。每核在自己的一半 tile 上连续完成两层，共享内存暂存中间结果。
-- **Arch 4 按层**。Core 0 完成每个 tile 的第一层 GEMM，Core 1 完成中间 ReLU、精度转换、第二层 GEMM 和最终 ReLU。两槽软件队列经共享 L2 交接。两颗核均执行矩阵乘法。
+- **Tile placement.** Each core runs both layers on its half of the tiles and keeps the intermediate result in shared memory.
+- **Arch 4 layer placement.** Core 0 performs each tile's first GEMM. Core 1 performs the intermediate ReLU, precision conversion, second GEMM and final ReLU. A two-slot software queue passes tiles through shared L2. Both cores perform matrix multiplication.
 
-### 用真实矩阵维度调节阶段负载
+### Adjusting stage balance through matrix dimensions
 
-固定 16 个 tile（M = 1,024）、隐藏宽度与输出宽度 32，改变第一层实际输入维度 K₁。每一行的两种映射计算相同的 MLP。表中比值为跨核周期除以本行双核基线周期，1.00 表示打平。
+Fix 16 tiles (M = 1,024) and hidden and output widths of 32. Vary the actual first-layer input dimension K₁. Both mappings compute the same MLP within each row. The ratio is cross-core cycles divided by the matched two-core baseline; 1.00 means equal time.
 
-| K₁ | SimX 按 tile 周期 | SimX 按层周期 | 跨核 / 基线 |
+| K₁ | SimX cycles, tile placement | SimX cycles, layer placement | Cross-core / baseline |
 |---:|---:|---:|---:|
 | 32 | 209,667 | 348,555 | 1.66× |
 | 64 | 241,743 | 355,271 | 1.47× |
@@ -35,26 +35,26 @@
 | **192** | **338,477** | **372,165** | **1.10×** |
 | 256 | 390,419 | 446,087 | 1.14× |
 
-在 K₁ = 32 时，两个阶段的 GEMM 算术量相同，但生产者与消费者分别轮询了 225,248 和 9,406 周期。在 K₁ = 192 时，两者变为 24,647 与 24,559；继续增至 256 后，消费者的等待升至 98,504 周期。相近的轮询计数是这组运行中负载更平衡的迹象，不能直接等同于单阶段的独立服务时间。K₁ 的取值改变了问题规模，所以判断分工依据的是各自匹配基线的比值。以上五个点中，192 最接近打平。[实测日志](../experiments/dual_gemm_chain/results)
-把 K₁ = 192 固定再延长输入，8、16、64 个 tile 的 SimX 周期比分别约为 1.13×、1.10×、1.06×。在最长的实测点，按层为 1,431,734 周期，两核按 tile 为 1,345,628 周期。较长数据流缩小了相对差距，64 个 tile 时仍由按 tile 方案领先。
+At K₁=32 the stages perform equal GEMM arithmetic, yet the producer and consumer poll for 225,248 and 9,406 cycles. At K₁=192 they poll for 24,647 and 24,559 cycles. At 256 the consumer wait rises to 98,504. Similar polling counts suggest better balance in these runs, without independently measuring stage service times. Each K₁ changes the problem size and therefore uses its own matched baseline. Of the five values tested, 192 is closest to parity. [Run logs](../experiments/dual_gemm_chain/results)
+At fixed K₁=192, the SimX ratios at 8, 16 and 64 tiles are approximately 1.13×, 1.10× and 1.06×. At the longest measured length, layer placement takes 1,431,734 cycles versus 1,345,628 for tile placement.
 
-### 两种交接优化各改变了什么
+### Handoff optimizations
 
-- **把中间 ReLU 与 FP16 转换移给生产者**。K₁ = 32、16 tiles 时，生产者交付可供下一层使用的 4 KiB 面板，原协议传递 8 KiB FP32 块。SimX 的跨核周期从 348,555 降至 310,817。这个版本的匹配核内基线也降至 194,724 周期。生产者的轮询明显减少，消费者转而等待输入，表明移动整个后处理阶段也可能矫枉过正。
-- **两个 tile 一起发布和确认**。相同 MLP、相同两个队列槽。在 16 tiles 的 SimX 对照中，批量跨核耗费 406,982 周期，匹配核内基线为 209,784。生产者必须等两槽都能复用，消费者也要等两个结果一起发布，削弱了逐 tile 重叠的机会。[成对协议与日志](../experiments/dual_gemm_chain/paired)
+- **Move the intermediate ReLU and FP16 conversion to the producer.** At K₁=32 and 16 tiles, the producer delivers a 4 KiB panel ready for the next GEMM, replacing the original 8 KiB FP32 tile. Cross-core SimX cycles fall from 348,555 to 310,817. The matched local baseline also falls to 194,724 cycles. Producer polling drops, while the consumer spends more time waiting for input.
+- **Publish and acknowledge tiles in pairs.** The MLP and two queue slots stay fixed. With 16 tiles in SimX, the batched cross-core mapping takes 406,982 cycles and its matched local baseline takes 209,784. The producer waits for both slots to become reusable, and the consumer waits for both tiles to be published. This reduces opportunities for per-tile overlap. [Paired protocol and logs](../experiments/dual_gemm_chain/paired)
 
-### 为什么算术量平衡后，双核基线依然很强
+### Why a balanced pipeline still faces a strong baseline
 
-对偶数个 tile，假设两层独占一核各需 g 周期，忽略通信、转换和资源争用。两核按 tile 时，每核负责一半 tile，每块连续做两层，理想耗时为 N·g。两核按层时，第一块要经过两层，之后每 g 周期交付一块，理想耗时为 (N+1)·g。两者稳态吞吐相同。真实跨核流水要赢，还需要减少原方案中的某项成本，例如减少宽中间张量的全局读写，或利用原本空闲的异构执行单元。本例的 32 列中间层可在核内共享内存容纳，因此本地基线有利。
+Suppose each layer takes g cycles per tile on one core, N is even, and communication, conversion and contention are free. With tile placement each core processes N/2 tiles through both layers, taking N·g cycles. With layer placement the first tile passes through both stages, then one tile completes every g cycles, for (N+1)·g in total. Both have the same steady-state throughput. A cross-core pipeline needs another advantage, such as avoiding a wide intermediate write and read or exploiting a previously idle execution unit. Here the 32-column intermediate fits in local shared memory.
 
-## RTL 复核：中间激活的跨核交接
+## RTL checks of the intermediate handoff
 
-以下每行是独立的 8-tile 配对实验，两个映射都逐元素通过 CPU 参考校验，输出哈希相等，跨核槽内容与 READY/ACK 状态通过检查。每行都使用相应程序版本自己的本地基线。扫描活跃指至少一个 L2 bank 在扫描的周期，可能和计算重叠。
+Each row is an independent eight-tile comparison. Both mappings passed elementwise CPU checks, their output hashes matched, and the cross-core slot data and READY/ACK state passed validation. Each protocol uses its own local baseline. A scan-active cycle has at least one L2 bank scanning and can overlap computation.
 
-| 第一层输入宽度与同步协议 | 两核按 tile 周期 | Arch 4 按层周期 | 跨核 / 基线 | 跨核运行中 L2 扫描活跃占比 |
+| First-layer input width and protocol | Tile placement (cycles) | Arch 4 layer placement (cycles) | Cross-core / baseline | Cross-core cycles with an active L2 scan |
 |---|---:|---:|---:|---:|
-| 32，逐 tile | 151,723 | 766,571 | 5.05× | 70.46% |
-| 32，每两个 tile 批量同步 | 150,986 | 616,725 | 4.08× | 59.73% |
-| **192，逐 tile** | **222,664** | **857,433** | **3.85×** | **68.05%** |
+| 32, per tile | 151,723 | 766,571 | 5.05× | 70.46% |
+| 32, batch synchronization every two tiles | 150,986 | 616,725 | 4.08× | 59.73% |
+| **192, per tile** | **222,664** | **857,433** | **3.85×** | **68.05%** |
 
-在 K₁ = 192、8 tiles 时，同一输入在 SimX 的比值为 199,836 / 177,107 = 1.13×，RTL 则为 3.85×。更合理的算子分工改善了跨核方案的相对表现，但在这些宽度上，双核按 tile 可以把中间结果留在核内。按层方案持续承担跨核发布、确认与 fence 开销。RTL 的 583,489 个扫描活跃周期是观测到的活动窗口，不能直接从总耗时中扣除。批量协议在 K₁ = 32 的 RTL 上有改善，而同一协议在 SimX 上加重了粗粒度交接带来的等待。以上仅报告完成的成对 RTL 数据，未取得更长流或其他宽度的 RTL 性能结论。[逐 tile 日志与验证汇总](../experiments/dual_gemm_chain/results/comparison.csv) · [批量协议数据](../experiments/dual_gemm_chain/paired/results/cycles.csv)
+At K₁=192 and eight tiles, the same input gives a SimX ratio of 199,836 / 177,107 = 1.13× and an RTL ratio of 3.85×. Layer placement improves relative performance but still pays per-tile publish, acknowledge and fence costs, while tile placement keeps the intermediate local. The 583,489 scan-active RTL cycles cannot simply be subtracted from elapsed time. At K₁=32 batching helps in RTL but increases waiting in SimX. The paired RTL runs cover only the widths and stream lengths listed here. [Per-tile results and validation](../experiments/dual_gemm_chain/results/comparison.csv) · [Batched protocol data](../experiments/dual_gemm_chain/paired/results/cycles.csv)

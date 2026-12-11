@@ -20,11 +20,11 @@ def local(p):
 def key(c):return tuple(c[x] for x in FIELDS)
 def label(c):
     v,a,r=c['mode'],c['aw'],c['reserve']
-    return {2:'普通融合',3:'两阶段'+('，预留14KiB' if r else ''),
-        4:f'三阶段 A{a}/U4',5:f'两阶段+末尾join5，预留{14 if r else 6}KiB',
-        6:'两阶段+1闲置warp+join6',7:'两阶段+2闲置warp+join7',
-        8:f'三阶段 A{a}，提前等待C槽',9:'两阶段+C共享内存往返',
-        10:'普通融合+末尾join4',11:'普通融合+1闲置warp+join5'}[v]
+    return {2:'Conventional fusion',3:'Two-stage'+(', reserved 14 KiB' if r else ''),
+        4:f'Three-stage A{a}/U4',5:f'Two-stage + final join5, reserved {14 if r else 6}KiB',
+        6:'Two-stage + 1 idle warp + join6',7:'Two-stage + 2 idle warps + join7',
+        8:f'Three-stage A{a}, early wait for C slot',9:'Two-stage + C round trip through shared memory',
+        10:'Conventional fusion + final join4',11:'Conventional fusion + 1 idle warp + join5'}[v]
 def table(head,rows):
     return '\n'.join(['| '+' | '.join(head)+' |','| '+' | '.join(['---']*len(head))+' |']
         +['| '+' | '.join(map(str,r))+' |' for r in rows])

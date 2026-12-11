@@ -1,57 +1,57 @@
-# Project 20：v2 补充训练与几何特征对照（2026-11-02）
+# Additional training and geometry features for the v2 selector (2026-11-02)
 
-本批 323 次 timing SimX 检查均通过。比较保持冻结的 v1，以及相同扩充训练数据上的 v2-TK、v2-MNK。三种规则在同一批新形状上评估，未按测试结果逐形状挑选规则赢家。
+All 323 timing SimX checks passed. The frozen v1 rule and the v2-TK and v2-MNK rules were evaluated on the same new shapes. Both v2 rules used the same expanded training data, with no per-shape choice of winner after testing.
 
-- v2_tk：本组平均额外周期由 3.03% 变为 0.94%，最坏额外周期由 7.77% 变为 2.73%。
-- v2_mnk：本组平均额外周期由 3.03% 变为 1.30%，最坏额外周期由 7.77% 变为 4.37%。
+- v2_tk: mean excess cycles changed from 3.03% to 0.94%, and worst-case excess cycles changed from 7.77% to 2.73%.
+- v2_mnk: mean excess cycles changed from 3.03% to 1.30%, and worst-case excess cycles changed from 7.77% to 4.37%.
 
-这些是同一组 12 个新形状/硬件组合的比较，不能直接拿上一批 v1 的 1.60%/7.88% 与这批 v2 比较。
+These are comparisons of the same set of 12 new shape/hardware combinations. It is not possible to directly compare the 1.60% and 7.88% from the previous batch of v1 with this batch of v2.
 
-## 1. 实验控制与数据分离
+## 1. Experimental Control and Data Separation
 
-- 原样复用 Vortex v3.0 commit `7fe19369587c087f902c3e2bc2add612aa910a95`、工具链 v3.0.1、`activation_balance` 应用及 device binary。
-- 1 核、32 lanes、issue width=4、4 TCU blocks、ALU/LSU/FPU 各 1 block、64 KiB LMEM、LSU pending=16、AMO RS=8、L2/L3 关闭；8/16 hardware warp 是完整配置中唯一变化。
-- 普通融合/两阶段为 4/5 warp、6 KiB SMEM；三阶段 A1/U4、A2/U4 为 6/7 warp、14 KiB。保持 A/B 深度2、C深度1和跨输出预取、ready/free 及尾部排空协议。
-- 新训练点与新验证形状在首次新训练运行前写入 `experiment_plan.json`。训练完成后冻结两个 v2 规则和全部预测，再运行新验证。v1 文件与结果保留。
+- Reuse the Vortex v3.0 commit `7fe19369587c087f902c3e2bc2add612aa910a95`, the toolchain v3.0.1, the `activation_balance` application, and the device binary as is.
+- 1 core, 32 lanes, issue width=4, 4 TCU blocks, 1 block each for ALU/LSU/FPU, 64 KiB LMEM, LSU pending=16, AMO RS=8, L2/L3 disabled; 8/16 hardware warps are the only changes in the complete configuration.
+- The standard fusion/two-stage architecture requires 4/5 warps, 6 KiB of SMEM. The three-stage A1/U4 and A2/U4 architectures require 6/7 warps, 14 KiB of SMEM. Maintain a depth of 2 for A/B, 1 for C, along with cross-output prefetching, ready/free, and tail emptying protocols.
+- The new training points and new validation shapes are written into `experiment_plan.json` before the first new training run. After the training is completed, the two v2 rules and all predictions are frozen, and then a new validation is run. The v1 file and results are retained.
 
-计划 SHA256：`d1e159010da6701f2166a882b9118d17bd67e8689ea8a71e269c445d8ac494fd`；v2 SHA256：`9ae4a5e4fdb3972572bf2d7896c8f5f54e53fb95810068b82b4493133e037314`；v1 SHA256：`e8958a4000df35b8ce4493d878f4f77975ed4e0295a83e0a9061383f04714d9b`。
+Plan SHA256: `d1e159010da6701f2166a882b9118d17bd67e8689ea8a71e269c445d8ac494fd`. v2 SHA256: `9ae4a5e4fdb3972572bf2d7896c8f5f54e53fb95810068b82b4493133e037314`. v1 SHA256: `e8958a4000df35b8ce4493d878f4f77975ed4e0295a83e0a9061383f04714d9b`.
 
-v2 训练集由 v1 的 92 条历史测量、上一批六形状的 176 条网格测量，以及本批 96 条补充训练组成，共 364 条、29 个精确 `(hardware warps,M,N,K)` 锚点。上一批测试形状现在是训练数据，不再算 v2 独立验证。
+The v2 training set combines 92 historical v1 measurements, 176 grid measurements from the previous six shapes and 96 new training runs: 364 rows and 29 exact `(hardware warps,M,N,K)` anchors. The previous test shapes now belong to the training set and are excluded from independent v2 validation.
 
-补充训练为 128×128×96、128×128×128、256×128×128，各在 8/16-warp 下比较四种执行方式和 g=1/2/4/8。
+Supplementary training was conducted for sizes of 128×128×96, 128×128×128, and 256×128×128. Comparisons were made between four execution methods under 8/warp and 16/warp configurations, with g values of 1/2/4/8.
 
-| hardware warps | 训练形状 | 候选数 | 1%资源取舍后的配置 | 配置周期 | 最快周期 |
+| hardware warps | Training Shape | Candidate Numbers | Configuration after 1% resource trade-off | Configuration Cycle | Fastest Cycle |
 | --- | --- | --- | --- | --- | --- |
-| 8 | 128×128×96 | 16 | 两阶段, g=1 | 58222 | 58222 |
-| 8 | 128×128×128 | 16 | 融合, g=2 | 69747 | 69747 |
-| 8 | 256×128×128 | 16 | 融合, g=2 | 136165 | 136165 |
-| 16 | 128×128×96 | 16 | 两阶段, g=1 | 57925 | 57792 |
-| 16 | 128×128×128 | 16 | 融合, g=2 | 69983 | 69327 |
-| 16 | 256×128×128 | 16 | 融合, g=2 | 136777 | 135740 |
+| 8 | 128×128×96 | 16 | Two-stage, g=1 | 58222 | 58222 |
+| 8 | 128×128×128 | 16 | Fusion, g=2 | 69747 | 69747 |
+| 8 | 256×128×128 | 16 | Fusion, g=2 | 136165 | 136165 |
+| 16 | 128×128×96 | 16 | Two-stage, g=1 | 57925 | 57792 |
+| 16 | 128×128×128 | 16 | Fusion, g=2 | 69983 | 69327 |
+| 16 | 256×128×128 | 16 | Fusion, g=2 | 136777 | 135740 |
 
-## 2. 两个预先指定的 v2 规则
+## 2. Two pre-specified v2 rules
 
-两个规则使用完全相同的锚点和候选选择：每个精确形状内，最快周期 1% 以内优先少 CTA warp、少 SMEM、低周期、少 CTA 数。这个阈值是人工资源取舍，不是统计显著性或 PPA 判据。
+Both rules use exactly the same anchor points and candidate selection criteria: within each exact shape, the one with the fastest cycle within 1% of the fastest cycle has priority. This choice prioritizes fewer CTA warps, less SMEM, lower cycles, and fewer CTA numbers. This threshold is a manual resource selection criterion, not a statistical significance or PPA criterion.
 
-- v2-TK：距离 `abs(log2(T/Ta)) + abs(log2(K/Ka))`，其中 T 为输出 tile 数。
-- v2-MNK：距离 `abs(log2(M/Ma)) + abs(log2(N/Na)) + abs(log2(K/Ka))`，各维等权。
-- 距离相同时，两者都按锚点 T、K、M、N 递增取第一个。CTA 数限制到不超过输出 tile 数的合法 1/2/4/8。
+- v2-TK: Distance from `abs(log2(T/Ta)) + abs(log2(K/Ka))`, where T is the number of output tiles.
+- v2-MNK: Distance from `abs(log2(M/Ma)) + abs(log2(N/Na)) + abs(log2(K/Ka))`, equal weights for each dimension.
+- When the distances are equal, both will be selected as the first one, increasing along the anchor points T, K, M, N. The CTA number is limited to no more than half, one-fourth, or one-eighth of the number of output tiles.
 
-锚点先按精确 M/N/K 分组，避免把不同形状的绝对周期混在一起取最小值。v2-TK 在特征距离中仍不区分相同 T/K 的不同长宽比；v2-MNK 才显式使用几何距离。这是小型查表启发式，没有训练连续性能模型或自动拆分 kernel。
+The anchor points are first grouped by precise M/N/K ratios, to avoid mixing together absolute cycles of different shapes and taking the minimum value. v2-TK still does not distinguish between different aspect ratios of the same T/K in the feature distance; it is only v2-MNK that explicitly uses geometric distances. This is a small-scale lookup table heuristic, without training a continuous performance model or automatic kernel splitting.
 
-## 3. 本批新的独立验证形状
+## 3. This batch of new independent validation shapes
 
-`128×96×128`、`192×64×128`、`256×96×144`、`192×128×112`、`384×96×160`、`256×192×224`，分别测 8/16 hardware warp。前两个具有相同 T/K、不同 M/N；K=112/144/160/224 不与补充训练 K 重合。
+`128×96×128`, `192×64×128`, `256×96×144`, `192×128×112`, `384×96×160`, `256×192×224`, each measured at 8/16 hardware warps. The first two have the same T/K, but different M/N values; K=112/144/160/224 does not coincide with the supplementary training K.
 
-全部形状均未参与 v2 建表，维度仍与完整 tile 对齐。K=112/144 包含奇数个 K tile，测试沿用原输入队列协议。本轮没有部分边界 tile、真实模型 tensor 或跨核通信。
+All shapes did not participate in the v2 table creation; the dimensions remain aligned with the complete tile. K=112/144 includes an odd number of K tiles. The testing follows the original input queue protocol. This round did not involve partial boundary tiles, real model tensors, or inter-core communication.
 
-三种规则先执行各自冻结配置；相同配置去重运行，结果同时归属相应规则。随后扫描预先指定的四种执行方式 × g=1/2/4/8（过滤 g>T），共176个评估用网格点。网格最小值是有限候选最优，不是所有实现的全局最优。
+Three rules execute their frozen configurations separately; identical configurations run for deduplication, with results belonging to the corresponding rules. Subsequently, four specified execution methods are scanned: × g=1/2/4/8 (filtering g>T), with a total of 176 evaluation grid points. The minimum grid value is a limited candidate for optimal solution; not all implementations achieve the global optimal solution.
 
-## 4. 同一批形状上的选择质量
+## 4. Quality of Selection for the Same Shape Batch
 
-每个规则每套硬件为6个组合，all为12个。所有几何均值按组合等权，额外周期定义为 `选择周期/候选网格最小周期-1`。
+Each rule has 6 combinations for each set of hardware, totaling 12 combinations. All geometric means are weighted equally across combinations. Additional cycles are defined as `Selected Cycle/Candidate Grid Minimum Cycle-1`.
 
-| 规则 | hardware warps | 恰为最快 | 1%内 | 5%内 | 几何平均额外周期 | 最坏额外周期 | 相对最佳普通融合几何周期变化 |
+| rules | hardware warps | It's the fastest. | Within 1% | Within 5% | Geometric Average Additional Cycle | Worst Additional Cycles | Relative Optimal conventional fusion Geometry Cycle Variation |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | v1 | 8 | 0 | 1 | 5 | +2.81% | +6.77% | +2.81% |
 | v1 | 16 | 0 | 2 | 4 | +3.25% | +7.77% | +1.34% |
@@ -63,9 +63,9 @@ v2 训练集由 v1 的 92 条历史测量、上一批六形状的 176 条网格�
 | v2_mnk | 16 | 1 | 2 | 6 | +1.52% | +2.73% | -0.36% |
 | v2_mnk | all | 4 | 6 | 12 | +1.30% | +4.37% | +0.36% |
 
-三种规则的逐组合结果，括号内为相对网格最优的额外周期：
+The combined results of the three rules, with the additional cycles that are optimal for the relative grid in parentheses:
 
-| hardware warps | M×N×K | 网格最优 cycles | v1 cycles | v2-TK cycles | v2-MNK cycles |
+| hardware warps | M×N×K | Grid-based optimal cycles | v1 cycles | v2-TK cycles | v2-MNK cycles |
 | --- | --- | --- | --- | --- | --- |
 | 8 | 128×96×128 | 52925 | 56507 (+6.77%) | 52925 (+0.00%) | 52925 (+0.00%) |
 | 8 | 192×64×128 | 54459 | 56960 (+4.59%) | 54459 (+0.00%) | 56841 (+4.37%) |
@@ -80,98 +80,98 @@ v2 训练集由 v1 的 92 条历史测量、上一批六形状的 176 条网格�
 | 16 | 384×96×160 | 178016 | 182380 (+2.45%) | 182380 (+2.45%) | 182380 (+2.45%) |
 | 16 | 256×192×224 | 316546 | 318538 (+0.63%) | 318538 (+0.63%) | 318538 (+0.63%) |
 
-对应配置如下。三阶段的 U 均为4：
+The corresponding configuration is as follows. For the three-stage U, the value is 4:
 
-| hardware warps | M×N×K | v1 | v2-TK | v2-MNK | 网格最快 |
+| hardware warps | M×N×K | v1 | v2-TK | v2-MNK | The grid is the fastest. |
 | --- | --- | --- | --- | --- | --- |
-| 8 | 128×96×128 | 两阶段, g=1 | 融合, g=2 | 融合, g=2 | 融合, g=2 |
-| 8 | 192×64×128 | 两阶段, g=1 | 融合, g=2 | 融合, g=4 | 融合, g=2 |
-| 8 | 256×96×144 | 融合, g=4 | 融合, g=2 | 融合, g=2 | 融合, g=2 |
-| 8 | 192×128×112 | 三阶段 A2/U4, g=1 | 融合, g=2 | 融合, g=2 | 融合, g=2 |
-| 8 | 384×96×160 | 融合, g=4 | 融合, g=4 | 融合, g=4 | 融合, g=2 |
-| 8 | 256×192×224 | 融合, g=4 | 融合, g=4 | 融合, g=4 | 融合, g=2 |
-| 16 | 128×96×128 | 两阶段, g=1 | 融合, g=2 | 融合, g=2 | 两阶段, g=2 |
-| 16 | 192×64×128 | 两阶段, g=1 | 融合, g=2 | 融合, g=2 | 两阶段, g=2 |
-| 16 | 256×96×144 | 两阶段, g=2 | 融合, g=2 | 融合, g=2 | 三阶段 A2/U4, g=2 |
-| 16 | 192×128×112 | 三阶段 A1/U4, g=2 | 融合, g=2 | 融合, g=2 | 融合, g=2 |
-| 16 | 384×96×160 | 两阶段, g=2 | 两阶段, g=2 | 两阶段, g=2 | 三阶段 A1/U4, g=2 |
-| 16 | 256×192×224 | 两阶段, g=2 | 两阶段, g=2 | 两阶段, g=2 | 三阶段 A1/U4, g=2 |
+| 8 | 128×96×128 | Two-stage, g=1 | Fusion, g=2 | Fusion, g=2 | Fusion, g=2 |
+| 8 | 192×64×128 | Two-stage, g=1 | Fusion, g=2 | Fusion, g=4 | Fusion, g=2 |
+| 8 | 256×96×144 | Fusion, g=4 | Fusion, g=2 | Fusion, g=2 | Fusion, g=2 |
+| 8 | 192×128×112 | Three-stage A2/U4, g=1 | Fusion, g=2 | Fusion, g=2 | Fusion, g=2 |
+| 8 | 384×96×160 | Fusion, g=4 | Fusion, g=4 | Fusion, g=4 | Fusion, g=2 |
+| 8 | 256×192×224 | Fusion, g=4 | Fusion, g=4 | Fusion, g=4 | Fusion, g=2 |
+| 16 | 128×96×128 | Two-stage, g=1 | Fusion, g=2 | Fusion, g=2 | Two-stage, g=2 |
+| 16 | 192×64×128 | Two-stage, g=1 | Fusion, g=2 | Fusion, g=2 | Two-stage, g=2 |
+| 16 | 256×96×144 | Two-stage, g=2 | Fusion, g=2 | Fusion, g=2 | Three-stage A2/U4, g=2 |
+| 16 | 192×128×112 | Three-stage A1/U4, g=2 | Fusion, g=2 | Fusion, g=2 | Fusion, g=2 |
+| 16 | 384×96×160 | Two-stage, g=2 | Two-stage, g=2 | Two-stage, g=2 | Three-stage A1/U4, g=2 |
+| 16 | 256×192×224 | Two-stage, g=2 | Two-stage, g=2 | Two-stage, g=2 | Three-stage A1/U4, g=2 |
 
-## 5. 数据补充与特征变化的配对比较
+## 5. Pair comparison of data supplementation and feature changes
 
-下面直接比较相同形状的周期比；负值表示前一个规则更快。v2-TK vs v1 主要衡量补充数据后的变化，v2-MNK vs v2-TK 在相同扩充数据上比较特征距离。v1 的原锚点没有同 T/K 的不同训练形状；新数据中的几何重复点分别保留为精确锚点。
+Below, we directly compare the cycle ratios of the same shapes; negative values indicate that the previous rule is faster. v2-TK vs v1 primarily measures the changes after adding supplementary data. v2-MNK vs v2-TK compares the feature distances on the same expanded data. The original anchor points in v1 do not differ in training shape compared to T/K; the geometric duplicate points in the new data are retained as precise anchor points.
 
-| 配对 | 几何周期变化 | 更快组合 | 更慢组合 | 相同组合 | 最大配对回退 |
+| Pairing | Geometric Period Variation | Faster Combos | Slower combination | The same combination | Maximum Pair Backtracking |
 | --- | --- | --- | --- | --- | --- |
 | v2_tk_vs_v1 | -2.02% | 7 | 1 | 4 | +0.55% |
 | v2_mnk_vs_v1 | -1.67% | 7 | 1 | 4 | +0.55% |
 | v2_mnk_vs_v2_tk | +0.36% | 0 | 1 | 11 | +4.37% |
 
-v2-TK 与 v2-MNK 在本组只有 1/12 个组合的预测配置不同。几何特征的本轮证据因此很有限，不能据此宣布普遍更优或无效。所有规则和权重保持冻结，没有根据测试调整阈值或回退路径。
+The predicted configurations differ in 1/12 combinations for v2-TK and v2-MNK. These measurements give limited evidence about geometric features. The rules and weights were frozen throughout testing, including thresholds and fallback paths.
 
-本组主要观察：
+This group mainly observed:
 
-- 补充数据后的 v2-TK 在 7/12 个组合中比 v1 更快，4 个相同，1 个小幅回退。回退点为 16-warp、256×96×144，周期从 v1 的 110,772 变为 111,381，约 +0.55%。
-- 8-warp、192×64×128 中，v2-TK 选普通融合 g=2，为 54,459 cycles；v2-MNK 根据更接近的几何锚点选 g=4，为 56,841，慢约 4.37%。几何接近不自动意味着 CTA 数可以直接照搬。
-- v2-TK 相对调优普通融合的几何周期比约为 1.00006，本组总体几乎持平。当前得到的是更稳定地接近候选最优的配置选择，尚无额外整体加速优势的证据。
+- The v2-TK with additional data has been faster in 7/12 combinations compared to v1. There are 4 combinations where the results are the same, and 1 combination where the result has a slight decrease. The points of decrease are 16 warps, 256×96×144. The cycle has increased from 110,772 in v1 to 111,381 in v2, which is approximately +0.55%.
+- In an 8-warp, 192×64×128 architecture, for v2-TK with conventional fusion g=2, the number of cycles is 54,459. For v2-MNK, depending on the closer geometric anchor point, the value of g=4 results in 56,841 cycles, which is approximately 4.37% slower. The fact that geometric proximity does not automatically mean that the CTA numbers can be directly copied does not apply here.
+- For v2-TK, the relative optimization result shows that the geometric period of conventional fusion methods is approximately 1.00006. The overall performance of this group is almost identical. The currently selected configuration offers a more stable approximation to the optimal solution. There is currently no evidence of any additional benefits in terms of overall acceleration.
 
-## 6. v2 误选诊断
+## 6. v2 Misselection Diagnosis
 
-以下列出两个 v2 规则额外周期最大的六条记录。CTA项保持执行方式不变，只在网格内重选 g；方式项是该方式即使选了最佳 g 后距全网格最优的差距。两者为乘法关系，百分比不能直接相加。
+Below are listed the six most significant records for additional periods under the v2 rules. The execution method of the CTA item remains unchanged. Only the selection of g within the grid is updated. The “distance” field represents the difference between a given method and the optimal solution across the entire grid, even after selecting the best value for g. The two quantities are related by multiplication; percentages cannot be added directly.
 
-| 规则 | hardware warps | M×N×K | 选择 | 总额外周期 | CTA选择项 | 执行方式项 |
+| rules | hardware warps | M×N×K | Choose | Total Extra Cycle | CTA Selection Options | Execution Methods |
 | --- | --- | --- | --- | --- | --- | --- |
-| v2_mnk | 8 | 192×64×128 | 融合, g=4 | +4.37% | +4.37% | +0.00% |
-| v2_tk | 16 | 192×64×128 | 融合, g=2 | +2.73% | +0.00% | +2.73% |
-| v2_mnk | 16 | 192×64×128 | 融合, g=2 | +2.73% | +0.00% | +2.73% |
-| v2_tk | 16 | 384×96×160 | 两阶段, g=2 | +2.45% | +0.00% | +2.45% |
-| v2_mnk | 16 | 384×96×160 | 两阶段, g=2 | +2.45% | +0.00% | +2.45% |
-| v2_tk | 16 | 256×96×144 | 融合, g=2 | +1.99% | +0.00% | +1.99% |
+| v2_mnk | 8 | 192×64×128 | Fusion, g=4 | +4.37% | +4.37% | +0.00% |
+| v2_tk | 16 | 192×64×128 | Fusion, g=2 | +2.73% | +0.00% | +2.73% |
+| v2_mnk | 16 | 192×64×128 | Fusion, g=2 | +2.73% | +0.00% | +2.73% |
+| v2_tk | 16 | 384×96×160 | Two-stage, g=2 | +2.45% | +0.00% | +2.45% |
+| v2_mnk | 16 | 384×96×160 | Two-stage, g=2 | +2.45% | +0.00% | +2.45% |
+| v2_tk | 16 | 256×96×144 | Fusion, g=2 | +1.99% | +0.00% | +1.99% |
 
-这些解释来自测试后的网格，不会回填本轮规则。若据此改 v3，需要新的独立形状；本轮六个形状一旦用于改规则，就应转为训练/诊断数据。
+These explanations come from the grids obtained after the tests have been completed. They will not be used to override the rules of this round. If we decide to modify it to v3, we will need a new, independent shape. Once these six shapes are used in the rules modification process, they should be converted into training/diagnostic data.
 
-## 7. 验证与范围
+## 7. Verification and Validation
 
-所有运行检查精确 CPU reference、正/负/零覆盖、NaN sentinel。相同矩阵/seed 在各方法、规则和硬件配置下输出 hash 一致。规则配置在网格中重跑时，核心周期、指令和全局内存请求数一致。所有选定规则、网格最快、最佳普通融合的去重配置又用 seed=2026 检查：
+All running checks ensure precise CPU references, positive/negative/zero coverage, and NaN sentinels. The same matrix/seed produces consistent hashes across methods, rules, and hardware configurations. When the rule configuration is rerun in the grid, the number of core cycles, instructions, and global memory requests remain consistent. All selected rules, the fastest grid, the best conventional fusion deduplication configuration, are also checked with seed=2026.
 
-| hardware warps | M×N×K | 配置 | seed1 cycles | seed2026 cycles |
+| hardware warps | M×N×K | Configuration | seed1 cycles | seed2026 cycles |
 | --- | --- | --- | --- | --- |
-| 8 | 128×96×128 | 两阶段, g=1 | 56507 | 56507 |
-| 8 | 128×96×128 | 融合, g=2 | 52925 | 52925 |
-| 8 | 192×64×128 | 两阶段, g=1 | 56960 | 56960 |
-| 8 | 192×64×128 | 融合, g=2 | 54459 | 54459 |
-| 8 | 192×64×128 | 融合, g=4 | 56841 | 56841 |
-| 8 | 256×96×144 | 融合, g=4 | 113796 | 113796 |
-| 8 | 256×96×144 | 融合, g=2 | 111673 | 111673 |
-| 8 | 192×128×112 | 三阶段 A2/U4, g=1 | 93609 | 93609 |
-| 8 | 192×128×112 | 融合, g=2 | 92250 | 92250 |
-| 8 | 384×96×160 | 融合, g=4 | 186007 | 186007 |
-| 8 | 384×96×160 | 融合, g=2 | 183120 | 183120 |
-| 8 | 256×192×224 | 融合, g=4 | 325907 | 325907 |
-| 8 | 256×192×224 | 融合, g=2 | 323768 | 323768 |
-| 16 | 128×96×128 | 两阶段, g=1 | 56525 | 56525 |
-| 16 | 128×96×128 | 融合, g=2 | 53160 | 53160 |
-| 16 | 128×96×128 | 两阶段, g=2 | 52452 | 52452 |
-| 16 | 192×64×128 | 两阶段, g=1 | 57026 | 57026 |
-| 16 | 192×64×128 | 融合, g=2 | 54950 | 54950 |
-| 16 | 192×64×128 | 两阶段, g=2 | 53492 | 53492 |
-| 16 | 256×96×144 | 两阶段, g=2 | 110772 | 110772 |
-| 16 | 256×96×144 | 融合, g=2 | 111381 | 111381 |
-| 16 | 256×96×144 | 三阶段 A2/U4, g=2 | 109212 | 109212 |
-| 16 | 192×128×112 | 三阶段 A1/U4, g=2 | 91873 | 91873 |
-| 16 | 192×128×112 | 融合, g=2 | 91124 | 91124 |
-| 16 | 384×96×160 | 两阶段, g=2 | 182380 | 182380 |
-| 16 | 384×96×160 | 三阶段 A1/U4, g=2 | 178016 | 178016 |
-| 16 | 384×96×160 | 融合, g=2 | 183633 | 183633 |
-| 16 | 256×192×224 | 两阶段, g=2 | 318538 | 318538 |
-| 16 | 256×192×224 | 三阶段 A1/U4, g=2 | 316546 | 316546 |
-| 16 | 256×192×224 | 融合, g=2 | 323235 | 323235 |
+| 8 | 128×96×128 | Two-stage, g=1 | 56507 | 56507 |
+| 8 | 128×96×128 | Fusion, g=2 | 52925 | 52925 |
+| 8 | 192×64×128 | Two-stage, g=1 | 56960 | 56960 |
+| 8 | 192×64×128 | Fusion, g=2 | 54459 | 54459 |
+| 8 | 192×64×128 | Fusion, g=4 | 56841 | 56841 |
+| 8 | 256×96×144 | Fusion, g=4 | 113796 | 113796 |
+| 8 | 256×96×144 | Fusion, g=2 | 111673 | 111673 |
+| 8 | 192×128×112 | Three-stage A2/U4, g=1 | 93609 | 93609 |
+| 8 | 192×128×112 | Fusion, g=2 | 92250 | 92250 |
+| 8 | 384×96×160 | Fusion, g=4 | 186007 | 186007 |
+| 8 | 384×96×160 | Fusion, g=2 | 183120 | 183120 |
+| 8 | 256×192×224 | Fusion, g=4 | 325907 | 325907 |
+| 8 | 256×192×224 | Fusion, g=2 | 323768 | 323768 |
+| 16 | 128×96×128 | Two-stage, g=1 | 56525 | 56525 |
+| 16 | 128×96×128 | Fusion, g=2 | 53160 | 53160 |
+| 16 | 128×96×128 | Two-stage, g=2 | 52452 | 52452 |
+| 16 | 192×64×128 | Two-stage, g=1 | 57026 | 57026 |
+| 16 | 192×64×128 | Fusion, g=2 | 54950 | 54950 |
+| 16 | 192×64×128 | Two-stage, g=2 | 53492 | 53492 |
+| 16 | 256×96×144 | Two-stage, g=2 | 110772 | 110772 |
+| 16 | 256×96×144 | Fusion, g=2 | 111381 | 111381 |
+| 16 | 256×96×144 | Three-stage A2/U4, g=2 | 109212 | 109212 |
+| 16 | 192×128×112 | Three-stage A1/U4, g=2 | 91873 | 91873 |
+| 16 | 192×128×112 | Fusion, g=2 | 91124 | 91124 |
+| 16 | 384×96×160 | Two-stage, g=2 | 182380 | 182380 |
+| 16 | 384×96×160 | Three-stage A1/U4, g=2 | 178016 | 178016 |
+| 16 | 384×96×160 | Fusion, g=2 | 183633 | 183633 |
+| 16 | 256×192×224 | Two-stage, g=2 | 318538 | 318538 |
+| 16 | 256×192×224 | Three-stage A1/U4, g=2 | 316546 | 316546 |
+| 16 | 256×192×224 | Fusion, g=2 | 323235 | 323235 |
 
-这里只报告模拟设备执行周期，不含 host 查表、文件读取和提交开销。评估网格只用于离线研究，不是查表规则运行时必需的测量成本。资源取舍没有转换成面积、功耗或频率收益。
+Only the time spent on simulated device operations is reported here. This does not include time spent on host table lookups, file reading, or other related operations. The evaluation of the grid model is only used for offline analysis purposes. It is not necessary to calculate these costs during the execution of table-based rules. The decisions regarding resource allocation have not been reflected in terms of area, power consumption, or frequency efficiency.
 
-当前仍是单核 timing SimX、固定 tile/数据类型/执行单元配置。本轮未修改上游应用、RTL 或 SimX，没有新增 RTL/XRT、FPGA、PPA、自动阶段切分/RFQ 或跨核队列/KMU placement 结论。
+The current architecture still uses single-core timing for SimX, with fixed tile/data types and execution unit configurations. No changes were made to the upstream application, RTL, or SimX in this round. There are no new conclusions regarding RTL/XRT, FPGA, PPA, automatic phase splitting/RFQ, or cross-core queue/KMU placement.
 
-## 8. 文件与复现
+## 8. Files and Reproduction
 
 ```bash
 python3 'experiments/policy_v2/policy_model.py'
@@ -187,4 +187,4 @@ python3 'experiments/policy_v2/run_v2.py' --phase validate --warps 16
 python3 'experiments/policy_v2/analyze_v2.py'
 ```
 
-计划/模型/预测清单拒绝覆盖不同内容。`evaluation.csv` 是逐规则/组合结果，`measurements.csv` 保存全部运行，`analysis.json` 保存配置、指标与日志路径。每批日志保留源码、device binary/dump、完整配置和冻结文件。日志目录用 UTC 命名，本报告日期采用用户本地时间。
+The plan/model/predictions list does not cover different contents. `evaluation.csv` is the result of individual rules/combinations. `measurements.csv` stores all runs. `analysis.json` stores configurations, metrics, and log paths. Each batch of logs retains the source code, device binary/dump, complete configuration, and frozen files. The log directory is named in UTC, and the report date is based on the user's local time.

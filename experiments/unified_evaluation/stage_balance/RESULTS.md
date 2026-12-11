@@ -1,14 +1,14 @@
-# 双核 L2 队列与普通融合的阶段平衡
+# Stage balance in the two-core L2 queue and conventional fusion
 
-固定 M=256、N=128，FP16 输入、FP32 累加与输出，16 个 64×32 输出 tile。K=64 和 256 分别代表较轻和较重的 GEMM。普通融合在两核各算 8 个 tile，在寄存器中做后处理。跨核用 KMU 将全部 GEMM 放到 core 0，经两个各 8 KiB 的 L2 队列槽传给 core 1。维持原始双核、每核 8 个硬件 warp、共享 L2、无私有 D-cache 和原始仲裁规则。
+Fixed M=256, N=128, FP16 input, FP32 accumulation and output, 16 64×32 output tiles. K=64 and 256 represent the lighter and heavier GEMM, respectively. conventional fusion involves 8 tiles per core on two cores, with post-processing in the register. Cross-core, KMU is used to place all GEMMs on core 0, and they are passed to core 1 through two L2 queue slots, each with 8 KiB. The original dual-core configuration is maintained, with 8 hardware warps per core, shared L2, no private D-cache, and the original arbitration rules.
 
-每个输出元素先做 ReLU，随后执行 R 次有数据依赖的 FP32 FMA，递推为 `y = fma(y, 0.984375, 0.03125)`。R=0 是 ReLU 基线。这个合成负载让后处理运算量可控，增加 R 不引入新的输入张量。普通融合和跨核对每个元素都执行相同递推；实现保留各自的自然寄存器分组，并用显式 fmadd.s 和独立的 CPU std::fma 校验。R=0 的消费路径保留直接 ReLU 存储，正轮数路径按四个元素一组执行。
+Each output element first goes through ReLU, followed by R data-dependent FP32 FMA operations, recursively calculated as `y = fma(y, 0.984375, 0.03125)`. R=0 represents the ReLU baseline. This composite load makes the post-processing computation manageable; increasing R does not introduce new input tensors. The same recursive process is performed for each element in conventional fusion and cross-checking. Each element's natural register grouping is preserved, and explicit fmadd.s and independent CPU std::fma are used for verification. The consumption path for R=0 retains direct ReLU storage, while the positive iteration path processes elements in groups of four.
 
-## 最接近普通融合的实测点
+## The point closest to conventional fusion in the measured results
 
-表中每行在同一映射和 K 的采样点中取“普通融合周期 / 跨核周期”最大者。每点使用同一份编译好的设备二进制做配对。四个 GEMM warp 始终执行 WGMMA。后处理从原来的一个 warp，增至同一核的四个或八个；八 warp 版本中生产 CTA 也预留八个 warp，但只有前四个执行 GEMM。
+In each row of the table, the maximum value of “conventional fusion cycle / cross-core cycle” is taken at the sampling points of the same mapping and K. Each point is paired using the same compiled device binary. The four GEMM warps always perform WGMMA. Post-processing is increased from one warp to four or eight on the same core; in the eight-warp version, eight warps are reserved for producing CTA, but only the first four perform GEMM.
 
-| K | 后处理 warp 数 | 每元素额外 FMA | 普通融合周期 | 跨核周期 | 跨核多用周期 |
+| K | Post-processing warps | Extra FMAs per element | Fusion cycles | Cross-core cycles | Excess cross-core cycles |
 |---:|---:|---:|---:|---:|---:|
 | 64 | 1 | 1 | 57,304 | 122,838 | 114.36% |
 | 64 | 4 | 9 | 80,314 | 108,880 | 35.57% |
@@ -17,13 +17,13 @@
 | 256 | 4 | 52 | 310,329 | 339,334 | 9.35% |
 | 256 | 8 | 56 | 321,201 | 339,286 | 5.63% |
 
-[各档端到端加速比](results/stage_balance.png)以 1 为普通融合持平线。在本轮测到的档位上，跨核均未获得净收益。
+[Each end-to-end acceleration ratio](results/stage_balance.png) uses 1 as the standard fusion level. In the settings tested in this round, no net benefit was obtained across the cores.
 
-## 瓶颈怎样移动
+## How does the bottleneck move?
 
-K=256、八个后处理 warp 的队列测量如下。生产者等 ack 才能覆盖旧槽，消费者等 ready 才能读新 tile。记录值是 leader 在轮询函数内的累计周期，包括读时钟和至少一次原子查询的开销、也包括流水线启动期间的等待；两核时间会重叠。
+For K=256, eight queues with post-processing of warps are measured as follows. Producers can only overwrite old tiles after receiving an ACK from the server. Consumers can only read new tiles after becoming ready. The recorded value represents the cumulative number of cycles spent by the leader during the polling process. This includes the overhead associated with reading clocks and performing at least one atomic query. It also includes any delays that occur during the initialization phase of the pipeline. The time spent on both cores will overlap.
 
-| 额外 FMA | 生产者等 ack | 消费者等 ready | 普通融合周期 | 跨核周期 |
+| Extra FMAs | Producer waiting for ACK | Consumer waiting for READY | Fusion cycles | Cross-core cycles |
 |---:|---:|---:|---:|---:|
 | 0 | 2,940 | 272,887 | 168,840 | 319,214 |
 | 32 | 2,940 | 141,623 | 255,969 | 328,433 |
@@ -31,15 +31,15 @@ K=256、八个后处理 warp 的队列测量如下。生产者等 ack 才能覆�
 | 64 | 23,350 | 24,413 | 342,945 | 379,334 |
 | 128 | 316,305 | 24,413 | 516,897 | 714,867 |
 
-起初后处理核常等 GEMM，增加运算可利用这段空闲。到 56 轮时，跨核仍多用 18,085 周期。随后生产者等槽变长；普通融合仍能在两核分摊所有 tile 的后处理，并省下通过队列写出和读回 GEMM 中间结果的工作。现有对照能定位生产/消费瓶颈的转移，不能把 18,085 周期逐项归到队列访存、同步、单核 GEMM 或启动排空上。数值限于当前 16 个输出 tile、两种 K 和这类寄存器后处理，在其他链或更长输入流上可能改变。
+Initially, the post-processing cores like GEMM utilized this idle time for additional calculations. By the 56th round, cross-core usage still increased by 18,085 cycles. Subsequently, the slots for producers became longer; conventional fusion could still be distributed across two cores for all tile post-processing, saving work from writing and reading intermediate results of GEMM through the queue. The current comparison allows us to identify bottlenecks in production/consumption, but we cannot attribute the 18,085 cycles individually to queue memory access, synchronization, single-core GEMM, or startup cleanup. The numerical limitations are limited to the current 16 output tiles, two types of K, and this type of register post-processing. These may change on other chains or longer input streams.
 
-## 校验和复现
+## Validation and reproduction
 
-原始系列选择 R=0、1、4、8、16、32、64，比普通融合、一个及四个消费 warp。第二系列在同一硬件上比较普通融合、四个及八个消费 warp，14 档覆盖 0 到 128。第三系列在 K=64 的 8–16 轮和 K=256 的 46–64 轮之间填入缺失整数。三个系列各自编译并使用本系列的普通融合基线；新增 kernel 和循环可能改变代码布局，历史周期仅作参考。端到端设备周期含 kernel 和 cache flush，排除主机编译、数据上传与校验。
+The original series selects R=0, 1, 4, 8, 16, 32, 64, compared to conventional fusion, one, and four consuming warps. The second series compares conventional fusion, four, and eight consuming warps on the same hardware, with 14 levels covering from 0 to 128. The third series fills in missing integers between 8–16 rounds at K=64 and 46–64 rounds at K=256. All three series are compiled using the conventional fusion baseline of their respective series; new kernels and loops may change the code layout, and historical cycles are for reference only. The end-to-end device cycle includes kernels and cache flushes, excluding host compilation, data uploading, and verification.
 
-三个系列分别 84、168、132 次，共 384 次运行。两个种子均逐元素检查 32,768 个输出、配对输出哈希、最终队列序号、最后两个槽的 GEMM 原始结果、实际核编号和处理 tile 数。相同参数的两个种子时序一致。每个 K 的 TCU 计算及 DXA 搬运计数在各映射间保持总数一致，计算分布与实际放置一致。
+Three series each had 84, 168, and 132 runs, for a total of 384 runs. Both seeds checked 32,768 outputs per element, paired output hashes, the final queue sequence numbers, the original GEMM results for the last two slots, the actual core numbers, and the number of processing tiles. The two seeds with the same parameters had consistent timing. The TCUs for each K and the DXA transfer counts remained consistent across all mappings, and the distribution of calculations was consistent with the actual placement.
 
-从 unified_evaluation 目录运行：
+Run from the unified_evaluation directory:
 
 ```bash
 bash run.sh stage_balance /tmp/project20-balance/base
@@ -49,5 +49,5 @@ python3 -B stage_balance/analyze.py /tmp/project20-balance/base /tmp/project20-b
 python3 -B stage_balance/plot.py /tmp/project20-balance/base
 ```
 
-直接审计归档日志时执行 `python3 -B stage_balance/analyze.py`。[逐次测量](results/comparisons.csv)包含对应的二进制哈希、两核的队列等待与片外请求计数。
+When performing direct audit of archived logs, the `python3 -B stage_balance/analyze.py` is executed. The [Iterative Measurements](results/comparisons.csv) includes the corresponding binary hash, queue wait counts for dual-core processors, and off-chip request counts.
 

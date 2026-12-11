@@ -1,13 +1,13 @@
-# 两个共享输入的 GEMM 投影
+# Two independent GEMM projections with a shared input
 
-计算两个输出，分别为 `ReLU(X·W₀)` 和 `ReLU(X·W₁)`。X 的形状为 M×K，两个不同的权重矩阵均为 K×32。把权重按列相邻存放成 K×64 的矩阵，可以在一个 kernel 里计算两个投影。每个输出 tile 为 64×32。两种调度重用同一份 GEMM、输入双缓冲、DXA、TCU 和寄存器 ReLU 代码，启动相同的二进制一次。
+Calculate two outputs, namely `ReLU(X·W₀)` and `ReLU(X·W₁)`. The shape of X is M×K, and both weight matrices are K×32. The weights are stored adjacent to each other in columns, forming a matrix of K×64. Both projections can be calculated within a single kernel. Each output tile is 64×32. The same GEMM, double-buffered inputs, DXA, TCU, and register ReLU code are reused for both schedules. The same binary instructions are used for both operations.
 
-- **按行**。两核各取连续的 M/2 行输入，各自完成两个投影。
-- **按投影**。两核处理相同的 M 行输入，Core 0 完成第一个 32 列投影，Core 1 完成第二个。
+- **Line by line**. Each core takes consecutive M/2 rows of input, and each completes two projections.
+- **Projection-based approach**. Both cores process the same M rows of input data. Core 0 completes the first 32 columns of projection, while Core 1 completes the second.
 
-两种映射都使用两颗核、每核四个计算 warp，逐元素 CPU 参考、输出哈希和两核 TCU 计数均校验。两种映射均无需跨核交接中间 tile。在这个输出宽度下，按投影分核也恰好等价于原 Fusion 的输出 tile 编号奇偶分配，因此本对照衡量的是两个平衡 Fusion 调度的差别。
+Both mappings use two cores, with four computing warps per core. The CPU reference, output hash, and two-core TCU counts are all verified. Neither of the two mappings requires intermediate tiles across cores. At this output width, splitting the cores by projection is exactly equivalent to the original Fusion's output tile odd-even distribution. Therefore, this comparison measures the differences in the two balanced Fusion schedules.
 
-| 后端 | M | K | 按行周期 | 按投影周期 | 周期减少 |
+| Backend | M | K | Row partition (cycles) | Projection partition (cycles) | Cycle reduction |
 |---|---:|---:|---:|---:|---:|
 | SimX | 128 | 64 | 18,476 | 16,385 | 11.32% |
 | SimX | 512 | 64 | 56,243 | 50,465 | 10.27% |
@@ -17,6 +17,6 @@
 | RTL | 512 | 64 | 55,668 | 50,683 | 8.95% |
 | RTL | 512 | 256 | 175,523 | 172,351 | 1.81% |
 
-周期减少以同一行的按行周期为分母。RTL 取观察器的 RUN_BEGIN 到 RUN_END busy=0，含最后排空。SimX 取两个核一致的 MCYCLE 增量。四组 SimX 配置均用两个输入种子复测，输出随种子改变，周期相同。3 组 RTL 每种映射各跑一次，种子为 1。比较同一对时两核各自的 TCU issue 数相等。例如 M=512、K=64 时，两种映射每核都是 4,096 次。两种分配会改变 A、B 和输出的访问顺序，本实验未单独归因某级缓存的贡献。
+The cycle is reduced using the line cycle as the denominator. In RTL, the observation's RUN_BEGIN to RUN_END busy=0, including the last empty period. In SimX, the increment is based on the MCYCLE of two identical cores. All four sets of SimX configurations are tested with two input seeds, and the output varies with the seed, while the cycle remains the same. For the 3 sets of RTL, each mapping is run once, with the seed being 1. It is compared that the number of TCU issues for both cores at the same time is equal. For example, when M=512 and K=64, both mappings result in 4,096 issues per core. The two distributions change the order of access to A, B, and the output. The contribution of each level of cache is not attributed separately in this experiment.
 
-在已有 Project 20 双核环境的 Ubuntu-22.04 中，从本目录运行 `python3 run.py`。脚本使用临时构建目录，复用项目中的 spatial_gemm 源码与现有运行库。完整逐次计数、输出哈希和设备二进制哈希见 [cycles.csv](results/cycles.csv) 与 [hashes.txt](results/hashes.txt)。
+In the existing Project 20 dual-core environment on Ubuntu-22.04, run `python3 run.py` from this directory. The script uses a temporary build directory, reusing the spatial_gemm source code from the project and existing runtime libraries. For complete step-by-step counts, output hashes, and device binary hashes, refer to [cycles.csv](results/cycles.csv) and [hashes.txt](results/hashes.txt).

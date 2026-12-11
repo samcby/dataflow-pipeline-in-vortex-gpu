@@ -1,42 +1,42 @@
-# 单个输出槽如何影响 GEMM–ReLU 的 tile 交接
+# How a single output slot affects GEMM–ReLU tile handoff
 
-复用上一轮双核配置、设备二进制、输入和放置，只在 SimX 模型中观察。每个核有四个 GEMM warp 和一个独立 ReLU warp，共处理八个 64×32 输出 tile。另在普通融合 kernel 中观测寄存器 ReLU 和输出 store，保留其原有执行路径作为对照。两种 K、两种映射、两个输入种子的八次运行均复现上一轮的输出、设备周期和计数器，两个种子得到相同的逐 tile 时间戳。
+Reusing the previous round of dual-core configuration, device binary, input, and placement, with observations only in the SimX model. Each core has four GEMM warps and one independent ReLU warp, processing a total of eight 64×32 output tiles. Additionally, observations of the ReLU registers and output stores in the conventional fusion kernel are conducted, with their original execution paths retained for comparison. Eight runs with two K types, two mapping types, and two input seeds each reproduced the previous round's output, device cycles, and counters. The two seeds obtained the same tile-by-tile timestamps.
 
-## 四个事件
+## Four Events
 
-- **GEMM 发布**取四个计算 warp 全部抵达 ready barrier 的时刻。此前各 warp 已执行向共享槽写 C 的指令。
-- **ReLU 开始**取消费者首次发射读取该 tile 的 C 数据的指令。另记录消费者到达 ready barrier 的时刻。
-- **ReLU 完成**取该 tile 最后一次 Y store 请求从 LSU 发往内存通路的时刻。这个窗口包含读 C、地址计算、ReLU、写 Y 和中途等待。缓存最终排空另计入设备收尾。
-- **输出槽释放**取消费者抵达 free barrier 并让出该槽的时刻。若计算 warp 稍后才来，该槽可提前释放；另列五个参与 warp 全部到齐、barrier 翻相的时刻。
+- **GEMM released** takes the moment when all four computing warps have reached the ready barrier. Prior to that, each warp has executed the instruction to write C to the shared slot.
+- **ReLU begins** retrieves the instruction from the consumer that first emitted the C data for that tile. It also records the moment when the consumer reaches the ready barrier.
+- **Completed ReLU implementation** captures the moment when the last Y store request from the LSU is sent to the memory pathway. This window includes read C, address calculation, ReLU, write Y, and intermediate waiting times. The cache is eventually emptied, and this is also counted as part of the device's final cleanup.
+- **Output-slot release** is the point where the consumer reaches the free barrier and relinquishes the slot. This can precede the arrival of the compute warps. The trace also records the separate phase change once all five participating warps have arrived.
 
-[逐 tile 数据](results/tiles.csv)含两核全部输出。每行的等待是由这一行的消费者引起的：前七行对应后继输出需要复用该槽，第八行对应最终排空。用最后一个计算 warp 到达 free barrier 至消费者释放的正时间差，计“四个计算 warp 全部等槽”。另保留从第一个计算 warp 到达起算的值。每个核独立计数，以左闭右开区间求交和并集。
+[Per tile data](results/tiles.csv) includes two cores with full output. The waiting time in each row is caused by the consumers in that row: the first seven rows correspond to the slots that need to be reused for subsequent outputs, while the eighth row corresponds to the final drain. The time difference from the last computing warp reaching the free barrier until the consumer releases the slot is counted as “four computing warps waiting for the slot.” Additionally, the value calculated from the first computing warp arriving is retained. Each core counts independently, and the intersection and union of the intervals with left endpoints closed and right endpoints open are calculated.
 
-## 与普通融合的严格对照
+## A strict comparison with conventional fusion
 
-下表为 core 0。切换窗口沿用上一轮的定义，从上一 tile 最后一次 TCU 发射的下一拍，到下一 tile 首次 TCU 发射；尾段从最后一个 tile 的最后一次 TCU 发射的下一拍到整链完成。切换列为七个窗口之和。窗口内先计所有生产者同等前一 tile 让出槽的周期，再计余下处于激活服务窗口的周期，最后计其余周期。三项互斥。普通融合的激活窗口为各 warp 从首次发射寄存器 fmax 到最后一次输出 store 请求的区间并集。
+The following table represents the core 0 scenario. The switching window follows the definition of the previous round, from the next cycle after the last TCU issue in the previous tile, to the first TCU issue in the next tile. The end section covers the next cycle after the last TCU issue in the last tile, up to the completion of the entire chain. The switching window is the sum of these seven windows. Within the window, first count the periods during which all producers in the same previous tile relinquish slots. Then, count the remaining periods when the service window is active. Finally, count the remaining periods. These three quantities are mutually exclusive. The activation window for conventional fusion is the union of the intervals from the first issue of each warp until the last output store request.
 
-| K | 映射 | 窗口 | 总周期 | 全部等前一 tile 让槽 | 其余 ReLU 处理与写回 | 其余周期 |
+| K | Mapping | Window | Total cycles | All compute warps waiting for the previous tile to release the slot | Remaining ReLU and writeback cycles | Other cycles |
 |---:|---|---|---:|---:|---:|---:|
-| 64 | 普通融合 | 切换 | 20,314 | 0 | 13,998 | 6,316 |
-| 64 | 核内流水线 | 切换 | 31,950 | 25,524 | 3,122 | 3,304 |
-| 64 | 普通融合 | 收尾 | 3,990 | 0 | 2,008 | 1,982 |
-| 64 | 核内流水线 | 收尾 | 12,516 | 4,526 | 6,209 | 1,781 |
-| 256 | 普通融合 | 切换 | 20,459 | 0 | 13,866 | 6,593 |
-| 256 | 核内流水线 | 切换 | 7,643 | 657 | 3,436 | 3,550 |
-| 256 | 普通融合 | 收尾 | 4,417 | 0 | 2,029 | 2,388 |
-| 256 | 核内流水线 | 收尾 | 9,057 | 0 | 6,150 | 2,907 |
+| 64 | Conventional fusion | Switching | 20,314 | 0 | 13,998 | 6,316 |
+| 64 | intra-core Pipeline | Switching | 31,950 | 25,524 | 3,122 | 3,304 |
+| 64 | Conventional fusion | Finalizing the work | 3,990 | 0 | 2,008 | 1,982 |
+| 64 | intra-core Pipeline | Finalizing the work | 12,516 | 4,526 | 6,209 | 1,781 |
+| 256 | Conventional fusion | Switching | 20,459 | 0 | 13,866 | 6,593 |
+| 256 | intra-core Pipeline | Switching | 7,643 | 657 | 3,436 | 3,550 |
+| 256 | Conventional fusion | Finalizing the work | 4,417 | 0 | 2,029 | 2,388 |
+| 256 | intra-core Pipeline | Finalizing the work | 9,057 | 0 | 6,150 | 2,907 |
 
-**K=64 的七次切换**比普通融合多 11,636 周期。互斥增量为等槽 +25,524、其余激活窗口 −10,876、其余周期 −3,012。25,524 个等待周期里有 25,117 个处于消费者的读 C 至写 Y 窗口。core 1 的七个切换窗口也测得 25,694 周期全员等槽。等槽在此配置中是反复发生的生产者阻塞；单独移除这段等待能带来的净加速仍需改变槽数后复测。
+**Seven Swaps for K=64** requires 11,636 more cycles than a conventional fusion. The mutual exclusion increment is 25,524 equal slots; the remaining activated windows are -10,876, and the remaining cycles are -3,012. Out of the 25,524 waiting cycles, 25,117 are in the consumer's read C to write Y window. Seven switching windows on core 1 also measured 25,694 cycles with all equal slots. Equal slots are a recurring producer blocking in this configuration; the net acceleration that can be achieved by removing this waiting period still requires changing the number of slots before re-testing.
 
-**K=64 的收尾**在 core 0 上多 8,526 周期，增量为 +4,526、+4,201、−201。最后一个 tile 是 tile 14。在它能够写共享槽之前，四个生产者从 58,065 等到 62,591 才等到 tile 12 释放槽。随后 tile 14 于 62,960 发布，63,051 开始读 C，69,201 发出最后一次写 Y 请求，69,266 释放槽，整链于 70,522 完成。最后一块激活本身占 6,150 周期，全部包含在 6,245 周期的最终排空等待内。表中 6,209 还包含 59 周期前一块激活在全员等槽之外的工作。
+**Final stage for K=64** spent 8,526 cycles on core 0, with increments of +4,526, +4,201, and −201. The last tile is tile 14. It took four producers until tile 12 released a slot, from 58,065 to 62,591 cycles later. Then, tile 14 was released at 62,960 cycles, and reading C started at 63,051 cycles. The last write request for Y was made at 69,201 cycles, and the slot was released at 69,266 cycles. The entire chain completed at 70,522 cycles. The activation of the last piece itself took 6,150 cycles, all included within the 6,245 cycles of final drain waiting time. The value of 6,209 in the table also includes 59 cycles of work done by the previous activation, outside of the full slot waiting period.
 
-**K=256** 的七个切换窗口中，core 0 和 core 1 分别只有 657 和 493 周期全员等槽。core 0 仅 tile 8 的消费者让后继生产者全部阻塞；tile 12 还有 34 周期部分生产者先到。最后输出之前，两核均有充足时间等前一块释放，因此该项为零。两个 K 在两核上最后一块 ReLU 都耗时 6,150 周期。长 K 主要给相邻块的生产与消费创造了重叠机会；最后一块仍需完整收尾。
+In the seven switching windows of **K=256**, core 0 has only 657 cycles to complete all tasks, while core 1 has 493 cycles. In core 0, only the consumers in tile 8 cause all subsequent producers to be blocked; in tile 12, some producers arrive after 34 cycles. Before the final output, both cores have enough time to wait for the previous task to release, so this value is zero. Both K's spend 6,150 cycles on the last ReLU task. The longer K mainly creates overlapping opportunities for production and consumption in adjacent blocks; the last task still requires complete completion.
 
-[两核汇总](results/totals.csv) · [逐窗口分解](results/windows.csv) · [core 0 逐 tile 时间轴](results/tile_handoff.png)。窗口定义逐项与上一轮 phases.csv 交叉核对。窗口内的时间归属可加回观测值，无法进一步按 FPU 运算、访存等待和物理 DRAM 完成划分。
+[Two-core Aggregation](results/totals.csv) · [Window Decomposition](results/windows.csv) · [Core 0: Tile-by-Tile Time Axis](results/tile_handoff.png). The window definitions are checked item by item against the previous round's phases.csv. The time within the windows can be added back to the observations; it cannot be further divided into FPU operations, memory access waits, and physical DRAM completion.
 
-## 复现
+## Reproduction
 
-在统一基线实验目录的 WSL/Linux 环境执行：
+Executed in the WSL/Linux environment of the Unified Baseline experiment directory:
 
 ```bash
 bash run.sh handoff /tmp/project20-handoff
@@ -44,4 +44,4 @@ python3 -B handoff/analyze.py /tmp/project20-handoff
 python3 handoff/plot.py /tmp/project20-handoff
 ```
 
-已有结果可直接将路径换成 `handoff/results`。绘图需要 Matplotlib。观察器中的 PC 对应归档的 kernel 哈希，运行前脚本会校验。原始压缩事件的四列为事件、设备周期、核 ID、warp ID。
+The existing results can directly replace the path with `handoff/results`. Plotting requires Matplotlib. The PC in the observer corresponds to the archived kernel hash, and the script will verify this before running. The four columns of the original compressed event data are: event, device cycle, kernel ID, and warp ID.

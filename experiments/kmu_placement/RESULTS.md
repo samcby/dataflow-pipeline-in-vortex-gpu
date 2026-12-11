@@ -1,37 +1,37 @@
-# SimX KMU 的两阶段 CTA 放置
+# Placing producer and consumer CTAs with the SimX KMU
 
-在 Vortex v3.0 的独立 SimX 构建中，主机可以按一次 kernel launch 指定 GEMM CTA 和 ReLU CTA 的目标核。两种核号顺序均通过设备端核号、每核 TCU 指令计数和 CPU 数值对照。使用的 `kernel.vxbin` 与上一轮双核实验逐字节相同（SHA-256 为 `e2e0c3669a4fb422917f6dca3cbae9738348fcaabd6f222c767256ee1a9db72f`）。
+In the independent SimX build of Vortex v3.0, the host can specify the target cores for GEMM CTA and ReLU CTA per kernel launch. The order of the two types of core numbers is determined by the device-side core number, the number of TCU instructions per core, and the CPU value. The used `kernel.vxbin` is the same byte-for-byte as in the previous dual-core experiment (SHA-256 is `e2e0c3669a4fb422917f6dca3cbae9738348fcaabd6f222c767256ee1a9db72f`).
 
-## 控制接口
+## Control Interface
 
-设备 kernel 的 block 0 始终做 GEMM，block 1 始终做 ReLU。主机实验程序接受 `default`、`0,1` 或 `1,0`，两个数字依次表示 GEMM 核和 ReLU 核。多个参数表示在同一设备、同一已加载模块上依次运行。每轮重置输出和队列内容，性能计数取相邻启动前后的差值。
+Block 0 of the device kernel always performs GEMM, while Block 1 always performs ReLU. The host experiment program accepts either `default`, `0,1`, or `1,0`, where the two numbers represent the GEMM kernel and the ReLU kernel, respectively. Multiple parameters indicate that they should run sequentially on the same device, with the same loaded module. Each round resets the output and queue contents, and the performance count is calculated as the difference between before and after the next start.
 
-主机通过现有 CP 批量命令接口依次发出 DCR 写入和 kernel launch。新增 SimX 寄存器 `VX_DCR_KMU_CTA_PAIR` 位于 `0x024`，低、高 16 位分别保存 block 0、1 的目标 core ID 加一。KMU 在 start 时取走待用值并清空，在派发时使用目标核原有的通道就绪条件和 credit 检查。目标核暂时不可接收时，CTA 等待该核。未设置时沿用原轮转规则。
+The host sends DCR writes and kernel launches in sequence through the existing CP batch command interface. The new SimX register `VX_DCR_KMU_CTA_PAIR` is located at `0x024`. The lower and upper 16 bits store the target core ID plus one for block 0 and 1, respectively. The KMU takes away the values that are not in use at the start and clears them. During allocation, the original channel readiness conditions and credit checks of the target core are used. When the target core is temporarily unavailable, the CTA waits for that core. If not set, the original rotation rules are used.
 
-此接口支持一维两 CTA、无多 CTA cluster 的 launch，两个目标核必须不同。其他网格、无有效映射或不合法的原始寄存器值使用默认调度。实验主机入口会拒绝不支持的参数。本次验证的实现层为 SimX。上游固定提交为 `7fe19369587c087f902c3e2bc2add612aa910a95`。
+This interface supports launches with one CTA per dimension, without multi-CTA clusters. The two target cores must be different. Other grids, with no valid mapping or illegal original register values, will use the default scheduling. The experiment host entry will reject parameters that are not supported. The implementation layer for this verification is SimX. The upstream submission is set to `7fe19369587c087f902c3e2bc2add612aa910a95`.
 
-## 放置与计算结果
+## Placement and Computational Results
 
-矩阵为 M=256、N=128、K∈{64,256}。每个 split launch 有 16 个 64×32 tile，保留前轮 FP16 输入、FP32 累加与输出、DXA、TCU、共享 L2、双槽和关闭私有 D-cache 的配置。表中 TCU 计数按**物理 core 0 / core 1** 排列，核号来自各 CTA 内实际执行的 `vx_core_id()`。
+The matrix is M=256, N=128, with K∈{64,256}. Each split launch consists of 16 64×32 tiles. The configuration includes the front-end FP16 inputs, FP32 accumulation and output, DXA, TCU, shared L2, dual slots, and a closed private D-cache. The TCU counts in the table are arranged according to **Physical Core 0 / Core 1**, and the core numbers come from the actual executions of `vx_core_id()` within each CTA.
 
-| 请求 | 实际 GEMM 核 | 实际 ReLU 核 | K=64 TCU 计数 | K=256 TCU 计数 |
+| Placement request | Actual GEMM core | Actual ReLU core | TCU issues at K=64 | TCU issues at K=256 |
 |---|---:|---:|---:|---:|
-| 显式 0,1 | 0 | 1 | 8,192 / 0 | 32,768 / 0 |
-| 显式 1,0 | 1 | 0 | 0 / 8,192 | 0 / 32,768 |
-| 交换后下一轮 default | 0 | 1 | 8,192 / 0 | 32,768 / 0 |
+| Explicit 0,1 | 0 | 1 | 8,192 / 0 | 32,768 / 0 |
+| Explicit 1,0 | 1 | 0 | 0 / 8,192 | 0 / 32,768 |
+| The next round after the swap is the default round. | 0 | 1 | 8,192 / 0 | 32,768 / 0 |
 
-对每个 K 和 seed（1、2026），在同一进程中连续执行 default → 0,1 → 1,0 → default → 1,0。共 20 次 split 启动。每次均检查两个阶段各完成 16 个 tile、全部 32,768 个 ReLU 输出、最后两个槽内的 4,096 个原始 GEMM 值、ready/ack 序号。所有错误计数为 0，各 K/seed 的输出哈希与原始基线相同。另跑两次默认的双核融合对照；从新进程第一次默认启动得到的 split 和融合周期均复现前轮对应记录。连续启动的周期见 CSV，本实验用来验证核放置及正确性。
+For each K and seed (1, 2026), the process is executed sequentially in the same process: default → 0,1 → 1,0 → default → 1,0. There are 20 splits performed. Each time, it is checked that both stages have completed 16 tiles, all 32,768 ReLU outputs, the 4,096 original GEMM values in the last two slots, and the ready/ack sequence numbers. All errors are counted as 0, and the output hash for each K/seed is the same as the original baseline. Two more runs of the default dual-core fusion are performed; the splits and fusion cycles obtained from the first default start of the new process reproduce the previous records. The consecutive start cycles are listed in the CSV file. This experiment is used to verify the kernel placement and correctness.
 
-## 复现
+## Reproduction
 
-在已经构建过项目固定版 Vortex 的 WSL/Linux 中，从本目录运行。脚本创建独立的 `$PROJECT20_WORK_ROOT/kmu-placement-v3/vortex` 源码和构建目录。默认工作根为 `$HOME/cs254a/project20`。
+Run from this directory in the WSL/Linux environment where the fixed-version Vortex project has been built. The script creates separate source code and build directories for the `$PROJECT20_WORK_ROOT/kmu-placement-v3/vortex`. The default working directory is `$HOME/cs254a/project20`.
 
 ```bash
 bash run.sh /tmp/project20-kmu
 python3 verify.py results
 ```
 
-第一条命令构建、运行并核对新结果；第二条单独核对本目录归档的数据。构建完成后，可直接选择核号并按给定顺序连续启动，例如：
+The first command is used to build, run, and verify the new results. The second command is used to verify the data in this directory separately. After the build is completed, you can directly select the core number and start them in sequence according to the given order.
 
 ```bash
 work=${PROJECT20_WORK_ROOT:-$HOME/cs254a/project20}
@@ -40,4 +40,4 @@ cd "$build/tests/regression/spatial_gemm"
 LD_LIBRARY_PATH="$build/sw/runtime" VORTEX_DRIVER=simx ./spatial_gemm split 64 1 1,0 default
 ```
 
-[KMU 修改](kmu.patch) · [主机放置和校验修改](spatial_host.patch) · [22 次逐轮结果](results/measurements.csv)
+[KMU Modification](kmu.patch)  ·  [Host Placement and Verification Modifications](spatial_host.patch)  ·  [22 rounds of results](results/measurements.csv)

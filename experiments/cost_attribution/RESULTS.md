@@ -1,146 +1,146 @@
-# Project 20：流水线成本归因（2026-11-03）
+# Intra-core pipeline cost attribution (2026-11-03)
 
-本轮把已有结果推进到可检查的解释：8-warp 下的上下文容量门槛有直接对照支持；16-warp 获益配置确实依赖计算与输出阶段的重叠；三阶段增加的共享内存流量和动态工作量已被量化。不同成本会改变调度和访存时序，不能给它们各分配一个固定周期数后相加。
+This round of experiments advances the existing results to a more interpretable level: The context capacity threshold at 8-warp is directly supported; the benefit configuration at 16-warp indeed relies on the overlap between computation and output phases. The increased shared memory traffic and dynamic workload during the three stages have been quantified. Different costs will affect the scheduling and memory access timing, and they cannot be simply added together by assigning each a fixed number of cycles.
 
-## 1. 研究范围与验证
+## 1. Scope of Research and Verification
 
-固定 M=256、N=128，共16个64×32输出tile。重点解释两个已有场景：16 hardware warps、K=64、g=2 的三阶段 A1/U4；8 hardware warps、K=256、g=4 的三阶段 A2/U4。同时保留 g=1 和其他角色分配的少量对照。两组 K/g 不同，因此跨组绝对周期不能用于单独归因 hardware warp 容量。
+With fixed M=256 and N=128, there are 16 64×32 output tiles in total. Two existing scenarios will be emphasized: the three-stage A1/U4 with 16 hardware warps, K=64, and g=2; and the three-stage A2/U4 with 8 hardware warps, K=256, and g=4. Additionally, a small amount of comparison for g=1 and other role assignments will be retained. Since the K/g values for the two groups differ, absolute cycles across groups cannot be used to attribute the hardware warp capacity separately.
 
-- 固定 Vortex 提交 `7fe19369587c087f902c3e2bc2add612aa910a95`、toolchain v3.0.1。1核、32 lanes、issue width4、4 TCU blocks、ALU/LSU/FPU各1、LMEM64KiB、LSU pending16、AMO RS8；完整有效配置与前轮一致，两套配置只有 NUM_WARPS 不同。
-- 新建独立应用 `cost_pipeline`；容量补充对照使用另一个独立应用 `cost_capacity`。原 `activation_balance` 和受版本控制的上游 SimX/RTL 保持不变。容量对照单独保存 binary；两份 binary 中的普通融合均精确复现旧基线计数。
-- 最终 90 次 SimX 运行通过检查：主归因66次、开发smoke3次、容量补充21次。其中20份为完整 debug trace。包括关键配置重复运行和 seed=2026，CPU reference、混合正负/零值、NaN sentinel、同输入输出hash均通过。相同 seed 的正式重复和对应 debug 的周期、指令、全局请求以及18项 core MPM计数一致；第二 seed 的关键周期也一致。
-- 独立观察副本 `/root/cs254a/project20/cost-attribution-observer/simx` 只添加日志，记录 BAR gate、barrier状态、dispatch/exit tick。每份 trace 的上述计数均与原 SimX 对应运行一致，观察代码没有改变本批模拟时序。源文件原始/观察 SHA256 见 `observer_sources.json`。
-- 主归因 binary SHA256：`519288e8227040a2e63a94e3db7db51a9218bd2a50fd6a151d914211cf924ee6`；容量对照 binary SHA256：`e1eebd864c9aa0ac3ed85e9a3f334a5215ab3cccf555e3651455f7366966b869`。
+- Fixed Vortex submission for `7fe19369587c087f902c3e2bc2add612aa910a95`, toolchain v3.0.1. 1-core, 32 lanes, issue width 4, 4 TCU blocks, 1 ALU/LSU/FPU each, LMEM 64KiB, LSU pending 16, AMO RS 8; the complete and valid configuration is the same as the previous round. The only difference between the two configurations is NUM_WARPS.
+- New independent application `cost_pipeline`; capacity supplementation uses another independent application `cost_capacity`. The original `activation_balance` and the version-controlled upstream SimX/RTL remain unchanged. The capacity comparison is saved as a separate binary; the conventional fusion in both binaries accurately replicates the old baseline counts.
+- All 90 SimX runs passed: 66 primary attribution runs, 3 development smoke tests and 21 capacity controls. Twenty runs recorded full debug traces. Repeats and seed=2026 passed CPU-reference, sign and zero coverage, NaN sentinel and same-input hash checks. At the same seed, normal repeats and debug runs matched on cycles, instructions, global requests and all 18 core MPM counters. Key cycle measurements also matched at the second seed.
+- Independent observation copy `/root/cs254a/project20/cost-attribution-observer/simx` only adds logs, recording the BAR gate status, dispatch/exit ticks. The above counts in each trace are consistent with the original SimX run; the observed code has not changed the simulation timing. The original/observed SHA256 values from the source files can be found in `observer_sources.json`.
+- Primary attribution binary SHA256: `519288e8227040a2e63a94e3db7db51a9218bd2a50fd6a151d914211cf924ee6`. Capacity-control binary SHA256: `e1eebd864c9aa0ac3ed85e9a3f334a5215ab3cccf555e3651455f7366966b869`.
 
-## 2. 资源、搬运与重叠的控制实验
+## 2. Controls for resource allocation, data movement and overlap
 
-以下周期越小越好，所有行的 GEMM、ReLU、最终输出保持一致。输出队列深度1，输入双缓冲。
+The smaller the cycle, the better. All rows should use the same GEMM, ReLU, and final output methods. The output queue depth is 1, and there is double buffering for input.
 
-| 控制方式 | CTA warp数 | SMEM KiB | 16w/K64/g2 cycles | 8w/K256/g4 cycles |
+| Control Methods | Number of CTA Warps | SMEM KiB | 16w/K64/g2 cycles | 8w/K256/g4 cycles |
 | --- | --- | --- | --- | --- |
-| 普通融合 | 4 | 6 | 85592 | 242342 |
-| 两阶段 | 5 | 6 | 83192 | 280850 |
-| 两阶段，预留14KiB | 5 | 14 | 83192 | 280850 |
-| 两阶段+C共享内存往返 | 5 | 14 | 81976 | 291333 |
-| 两阶段+末尾join5，预留6KiB | 5 | 6 | 83806 | 277341 |
-| 两阶段+末尾join5，预留14KiB | 5 | 14 | 83806 | 277341 |
-| 两阶段+1闲置warp+join6 | 6 | 14 | 84129 | 277652 |
-| 两阶段+2闲置warp+join7 | 7 | 14 | 84915 | 268179 |
-| 三阶段 A1/U4 | 6 | 14 | 80423 | 292294 |
-| 三阶段 A1，提前等待C槽 | 6 | 14 | 95761 | 370139 |
-| 三阶段 A2/U4 | 7 | 14 | 81546 | 285096 |
-| 三阶段 A2，提前等待C槽 | 7 | 14 | 81138 | 313471 |
+| Conventional fusion | 4 | 6 | 85592 | 242342 |
+| Two-stage | 5 | 6 | 83192 | 280850 |
+| Two-stage, reserved 14 KiB | 5 | 14 | 83192 | 280850 |
+| Two-stage + C round trip through shared memory | 5 | 14 | 81976 | 291333 |
+| Two-stage + final join5, reserved 6KiB | 5 | 6 | 83806 | 277341 |
+| Two-stage + final join5, reserved 14KiB | 5 | 14 | 83806 | 277341 |
+| Two-stage + 1 idle warp + join6 | 6 | 14 | 84129 | 277652 |
+| Two-stage + 2 idle warps + join7 | 7 | 14 | 84915 | 268179 |
+| Three-stage A1/U4 | 6 | 14 | 80423 | 292294 |
+| Three-stage A1, early wait for C slot | 6 | 14 | 95761 | 370139 |
+| Three-stage A2/U4 | 7 | 14 | 81546 | 285096 |
+| Three-stage A2, early wait for C slot | 7 | 14 | 81138 | 313471 |
 
-各对照的含义及限制：
+The meaning and limitations of each reference:
 
-1. **只多预留共享内存**：两阶段仍用5个warp，SMEM从6增到14KiB，但不访问新增区域。两个场景的周期、动态指令和18项core计数完全一致。当前 g/warp 预算下，额外8KiB的容量预留不是性能退化的原因；这不代表其他形状或更多CTA也没有容量影响，更不代表没有面积/能耗成本。
-2. **只增加 C 往返路径**：仍用5个warp，计算结果写入C共享内存，经4个compute warp的barrier后，按 WGMMA n-major布局以volatile读回，再在寄存器中ReLU并写Y。trace确认每个输出恰好一写一读。8w周期增加10,483（+3.73%）；16w反而减少1,216（-1.46%）。它测到的是“往返+同步+时序变化”的净效应，不能把前者当作普适的纯SMEM延迟。
-3. **两阶段+闲置warp**：join5先测加入末尾join的净变化，再和join6/join7比较。16w从join5到join6/7小幅变慢；8w的join7却比join5更快。因此闲置上下文还会改变调度，不能由warp数量直接预测周期。该对照从5个warp起步，本来就跨过8w的双CTA容量门槛，需要下一节的4→5对照补足。
-4. **限制输出阶段重叠**：把等待C槽释放的barrier从完成当前tile计算之后移到开始下一tile计算之前。角色、SMEM、输出操作和barrier次数保持不变，trace确认同一CTA前一tile activation与下一tile计算窗口的交集归零。编译器仍可能改变少量指令和参数回读：16w A1为33,352→33,320条动态指令，其他栈/参数load增加2,048个lane操作。因此这是可执行的调度消融，不是完全不变的机器码或无开销理想开关。
+1. **Only additional reserved shared memory space**: The two-stage architecture still uses 5 warps, with SMEM increasing from 6 to 14 KiB, but without accessing the newly added regions. The cycles, dynamic instructions, and 18 core counts in both scenarios are exactly the same. Under the current g/warp budget, the additional 8 KiB of capacity reserved is not a cause of performance degradation. This does not mean that other shapes or more CTA's would have no impact on capacity, nor does it mean that there is no impact on area/energy costs.
+2. **Only increasing the C round-trip path**: Still using 5 warps. The calculation results are written to the C shared memory. After a barrier of 4 compute warps, they are read back in a WGMMA n-major layout using volatile read operations. Then, the data is ReLU-ed and written to Y. The trace confirms that exactly one write and one read operation occurs for each output. With 8w cycles, there is an increase of 10,483 (+3.73%); with 16w cycles, there is a decrease of 1,216 (-1.46%). What it measures is the net effect of "round-trip + synchronization + timing variations." The former cannot be considered as a universal pure SMEM delay.
+3. **Two-stage + idle warp**: First, measure the net change in the end of join5, and then compare it with join6/join7. The 16w from join5 to join6/7 slows down slightly; however, the 8w in join7 is faster than join5. Therefore, the idle context will also change the scheduling, and the cycle cannot be directly predicted by the number of warps. This comparison starts with 5 warps, and it already crosses the 8w double CTA capacity threshold. The next section needs to complete the comparison from 4 to 5.
+4. **Limit the overlap of the output stages**: Moves the barrier that waits for the C slot to be released from after completing the current tile calculation to before starting the next tile calculation. The roles, SMEM, output operations, and number of barriers remain unchanged. The trace confirms that the intersection of the previous tile activation and the next tile calculation window is set to zero. The compiler may still change a small number of instructions and parameter reads: 16w A1 changes from 33,352 to 33,320 dynamic instructions, with an additional 2,048 lane operations for stack/parameter loads. Therefore, this is an executable scheduling ablation, not a completely unchanged machine code or an ideal switch with no overhead.
 
-## 3. 容量门槛：普通融合也保留一个闲置 warp
+## 3. Warp capacity control: adding an idle warp to conventional fusion
 
-复制普通融合原算法到共享的inline函数，分别以4/5个warp启动；rank0–3执行完全相同的普通融合，新增rank4只在末尾barrier等待。join4/join5都包含相同位置的末尾join，以测量一个额外上下文的影响。SMEM仍为6KiB，没有C队列。
+Copy the original conventional fusion algorithm to shared inline functions, starting with 4/5 warps respectively. Ranks 0–3 execute the same conventional fusion, while rank 4 only waits at the end with a barrier. Both join4 and join5 include the same end join position to measure the impact of an additional context. SMEM remains at 6KiB, with no C queue.
 
-| hardware warps | K | g | 原普通融合 | 普通融合+join4 | 普通融合+闲置warp+join5 | join5 vs join4 |
+| hardware warps | K | g | Traditional Fusion | conventional fusion + join4 | conventional fusion + Idle warp + Join5 | join5 vs join4 |
 | --- | --- | --- | --- | --- | --- | --- |
 | 8 | 256 | 1 | 381134 | 380910 | 381191 | +0.07% |
 | 8 | 256 | 4 | 242342 | 248911 | 357772 | +43.73% |
 | 16 | 64 | 2 | 85592 | 85869 | 88337 | +2.87% |
 
-8w、g=4时，4→5 warp带来108,861 cycles、约43.73%的增加，动态指令仅84,424→84,500（约+0.09%）。g=1的相同变化仅+281 cycles、约0.07%。这强烈支持多CTA上下文容量门槛的因果作用，而非新增warp的少量启动指令。16w、g=2的对照为+2.87%，两个5-warp CTA仍可完整驻留；这个场景的K不同，不用于隔离8→16容量变化。
+At 8w and g=4, the increase from 4 to 5 warps results in 108,861 cycles, a rise of approximately 43.73%. The dynamic instructions only increase from 84,424 to 84,500 (approximately +0.09%). The same change at g=1 is only +281 cycles, approximately 0.07%. This strongly supports the causal effect of the multi-CTA context capacity threshold, rather than the small number of startup instructions added due to the additional warps. In the case of 16w and g=2, the increase is +2.87%. Two 5-warp CTA contexts can still fully reside in this scenario. The difference in K in this case is not used to isolate the capacity change from 8 to 16.
 
-用精确dispatch/exit时间重建，驻留平均值的分母为首次dispatch至最后exit；“完整计算组”表示4个compute warp同时存活，**不是同时执行、就绪率或TCU利用率**。
+Reconstruct using precise dispatch/exit times, with the denominator of the average residence time being the number of times dispatch occurs up to the last exit; "complete computation group" refers to 4 compute warps surviving simultaneously, **Not simultaneous execution, readiness rate, or TCU utilization rate**.
 
-| hardware warps | 控制方式 | 平均完整计算组CTA | 平均全部warp存活CTA | WGMMA事件 | ReLU事件 |
+| hardware warps | Control Methods | Average Complete Computing Group CTA | Average Total Warp Survival CTA | WGMMA event | ReLU Event |
 | --- | --- | --- | --- | --- | --- |
-| 8 | 普通融合+末尾join4 | 1.994 | 1.994 | 32768 | 1024 |
-| 8 | 普通融合+1闲置warp+join5 | 1.000 | 1.000 | 32768 | 1024 |
-| 16 | 普通融合+末尾join4 | 1.978 | 1.978 | 8192 | 1024 |
-| 16 | 普通融合+1闲置warp+join5 | 1.974 | 1.974 | 8192 | 1024 |
+| 8 | Conventional fusion + final join4 | 1.994 | 1.994 | 32768 | 1024 |
+| 8 | Conventional fusion + 1 idle warp + join5 | 1.000 | 1.000 | 32768 | 1024 |
+| 16 | Conventional fusion + final join4 | 1.978 | 1.978 | 8192 | 1024 |
+| 16 | Conventional fusion + 1 idle warp + join5 | 1.974 | 1.974 | 8192 | 1024 |
 
-主场景中实际驻留如下。部分入驻CTA也计入各自warp，未把容量除法当作实际并发测量。
+The actual locations within the main scene are as follows: The capacity allocated to each CTA is also included in their respective Warps. The capacity division is not considered as an actual measure of concurrent processing.
 
-| hardware warps | 方法 | 平均live warps | 平均完整计算组CTA | 平均全部warp存活CTA |
+| hardware warps | Method | Average Live Warps | Average Complete Computing Group CTA | Average Total Warp Survival CTA |
 | --- | --- | --- | --- | --- |
-| 16 | 普通融合 | 7.897 | 1.962 | 1.962 |
-| 16 | 两阶段 | 9.789 | 1.953 | 1.933 |
-| 16 | 三阶段 A1/U4 | 11.671 | 1.975 | 1.800 |
-| 8 | 普通融合 | 7.924 | 1.964 | 1.964 |
-| 8 | 两阶段 | 7.245 | 1.003 | 0.989 |
-| 8 | 三阶段 A2/U4 | 7.731 | 1.001 | 0.946 |
+| 16 | Conventional fusion | 7.897 | 1.962 | 1.962 |
+| 16 | Two-stage | 9.789 | 1.953 | 1.933 |
+| 16 | Three-stage A1/U4 | 11.671 | 1.975 | 1.800 |
+| 8 | Conventional fusion | 7.924 | 1.964 | 1.964 |
+| 8 | Two-stage | 7.245 | 1.003 | 0.989 |
+| 8 | Three-stage A2/U4 | 7.731 | 1.001 | 0.946 |
 
-8w普通融合可以保持约1.96个完整计算组，5/7-warp的两/三阶段约1.00。专用loader/activation会减少为其他CTA留下的上下文，独立CTA原本提供的延迟隐藏因此受到限制。实际两阶段比“普通融合+闲置warp”快，说明专用loader也在发挥作用；不能把闲置warp对照的43.73%直接等同于实际三阶段退化的某个比例。
+The 8w conventional fusion can maintain approximately 1.96 complete computation groups. The two/three-stage approach with a 5/7-warp configuration results in approximately 1.00 complete computation groups. The dedicated loader/activation will reduce the context left for other CTA's, thus limiting the latency hiding provided by independent CTA's. The actual two-stage approach is faster than the “conventional fusion + idle warp” approach, indicating that the dedicated loader is also effective. It cannot be directly equated with a certain proportion of the actual three-stage degradation, as 43.73% of the idle warp corresponds to only a portion of the actual three-stage degradation.
 
-## 4. 阶段重叠确实有收益，但取决于配置
+## 4. Stage overlap and its dependence on configuration
 
-| hardware warps | K | g | activation warps | 原三阶段cycles | 提前等待C槽cycles | 提前等待 vs 原三阶段 |
+| hardware warps | K | g | activation warps | The original three-stage cycles | Wait in advance for C-slot cycles | Waiting in advance vs. the original three stages |
 | --- | --- | --- | --- | --- | --- | --- |
 | 16 | 64 | 2 | 1 | 80423 | 95761 | +19.07% |
 | 8 | 256 | 4 | 2 | 285096 | 313471 | +9.95% |
 | 16 | 64 | 2 | 2 | 81546 | 81138 | -0.50% |
 
-16w A1提前等待后多15,338 cycles，原流水相对该消融少约16.02%周期。trace里原A1有592个activation事件位于同CTA下一tile的计算窗口，提前等待后为0。8w A2限制重叠后也明显变慢；它已有的重叠收益仍不足以抵消相对普通融合的整体代价。
+After waiting in advance for 16w A1, there were 15,338 more cycles. The original pipeline had approximately 16.02% fewer cycles compared to this reduction. In the trace, there were 592 activation events for A1 located in the same tile's calculation window as CTA. After waiting in advance, this number became 0. After 8w A2 was restricted from overlapping, it also slowed down significantly; the existing benefits of overlapping were still not enough to offset the overall cost of the relative conventional fusion.
 
-16w A2提前等待反而略快408 cycles（约0.50%）。阶段重叠并非在所有分配中都能转为净收益，活动窗口和“同tick出现”也不等同于硬件利用率。不能把A1的消融比例推广到A2或其他形状。
+In 16W A2 mode, waiting in advance actually results in a slight improvement, by about 0.50% (408 cycles less). Stage overlap does not necessarily translate into net benefits in all cases. Additionally, the concept of “occurring at the same tick” is not equivalent to hardware utilization. The ablation ratio used for A1 cannot be generalized to A2 or other shapes.
 
-## 5. 可以精确数出的动态成本
+## 5. Measured dynamic costs
 
-| hardware warps | 方法 | 动态指令计数 | BAR指令含expect/arrive | C写lane操作 | C读lane操作 | Y写lane操作 |
+| hardware warps | Method | Dynamic Instruction Count | BAR instructions include expect/arrive | C Write Lane Operations | C Read Lane Operations | Y Write Lane Operation |
 | --- | --- | --- | --- | --- | --- | --- |
-| 16 | 普通融合 | 25204 | 560 | 0 | 0 | 32768 |
-| 16 | 两阶段 | 23086 | 704 | 0 | 0 | 32768 |
-| 16 | 三阶段 A1/U4 | 33352 | 864 | 32768 | 32768 | 32768 |
-| 8 | 普通融合 | 84296 | 2272 | 0 | 0 | 32768 |
-| 8 | 两阶段 | 76476 | 2816 | 0 | 0 | 32768 |
-| 8 | 三阶段 A2/U4 | 87740 | 3008 | 32768 | 32768 | 32768 |
+| 16 | Conventional fusion | 25204 | 560 | 0 | 0 | 32768 |
+| 16 | Two-stage | 23086 | 704 | 0 | 0 | 32768 |
+| 16 | Three-stage A1/U4 | 33352 | 864 | 32768 | 32768 | 32768 |
+| 8 | Conventional fusion | 84296 | 2272 | 0 | 0 | 32768 |
+| 8 | Two-stage | 76476 | 2816 | 0 | 0 | 32768 |
+| 8 | Three-stage A2/U4 | 87740 | 3008 | 32768 | 32768 | 32768 |
 
-两个场景总输出都是32,768个FP32值，三阶段增加32,768次C写及32,768次C读，即128KiB写+128KiB读=**256KiB额外SMEM有效载荷**。这里是已知4字节FP32的程序级lane操作，不是DRAM流量、片上总线传输量或能耗；DXA本身也不经过这份普通LSU请求统计。输入A的打包共享内存load、WGMMA/activation事件与总输出工作量均逐trace核对。
+Both scenarios result in a total output of 32,768 FP32 values. In the third phase, there are 32,768 C-write operations and 32,768 C-read operations. This means 128 KiB of write operations plus 128 KiB of read operations equals **256KiB additional SMEM payload**. This refers to the 4-byte FP32 data operations at the program level. It does not relate to DRAM traffic, on-chip bus transfers, or energy consumption. The DXA system itself does not process this type of general LSU request statistics at all. The packed shared memory load of input A, WGMMA/activation events, and the total output workload are all checked individually for accuracy.
 
-16w两阶段→A1的动态指令由23,086增到33,352（约+44.47%）；8w两阶段→A2为76,476→87,740（约+14.73%）。增加来自队列交接、索引、循环、额外访存和同步等执行工作，不能全部称为ReLU算术开销。计算、ReLU事件总数保持不变。
+In the 16w two-phase process, the dynamic instructions for A1 increased from 23,086 to 33,352 (approximately +44.47%); in the 8w two-phase process, A2 increased from 76,476 to 87,740 (approximately +14.73%). The increase in execution work comes from queue handling, indexing, loops, additional memory access, and synchronization. This cannot be entirely attributed to ReLU arithmetic overhead. The total number of computations and ReLU events remains unchanged.
 
-只加共享内存往返的16w对照虽然工作更多，反而略快，同时input-ready的纯DXA等待由321,616降到214,568 warp-cycles，而BAR gate阻塞增加。这说明插入操作还改变了预取/同步节奏；现有结果不足以把“搬运本身”独立估成一个正的固定周期税。
+Although adding shared memory transactions results in an additional 16w of work, the overall performance is still slightly better. Meanwhile, the number of warp cycles required for processing input data has decreased from 321,616 to 214,568. Additionally, the number of BAR gate blockages has also decreased. This indicates that the insertion operation also affects the timing of prefetching/synchronization processes. The current results are not sufficient to determine the appropriate fixed periodic tax rate for “transportation itself”.
 
-## 6. 同步等待：LSU drain 与 barrier 等待分别看
+## 6. Synchronization stalls: LSU drain and barrier waits
 
-现有SimX在BAR的eop进入Wctl之前要求 `core_->lsu_drained()`；它是全核LSU检查，因此不同warp/CTA可能互相影响。观察代码没有取消drain，也没有改变barrier语义。此处区分两类时间：
+The current SimX requires `core_->lsu_drained()` before entering Wctl in BAR; it is a full-core LSU check, so different warps/CTAs may affect each other. The code does not cancel the drain, nor does it change the barrier semantics. Here, two types of time are distinguished:
 
-- **gate阻塞ticks**：同一tick至少有一个BAR由于LSU未排空而未进入barrier处理。这是实际gate活动，不表示该tick全核没有做其他工作，不能直接叫“损失周期”。
-- **suspended warp-cycles**：warp已到达barrier后，直到被resume的累计等待。多个warp可同时等待，数值可以大于kernel elapsed cycles。它与gate、scoreboard和其他MPM指标也不能相加。
+- **Gate Blocking Ticks**: At least one BAR did not enter the barrier processing during the same tick due to the LSU not being emptied. This is an actual gate activity, and does not indicate that no other work was done by the entire core during that tick. It cannot be directly called a "loss cycle".
+- **suspended warp-cycles**: The cumulative waiting time after a warp has reached a barrier, until it is resumed. Multiple warps can wait simultaneously, and the value can be greater than the kernel elapsed cycles. It cannot be added together with gate, scoreboard, and other MPM metrics.
 
-| hardware warps | 方法 | LSU gate阻塞ticks | ticks / kernel cycles | activation等C-ready warp-cycles | compute等C-free warp-cycles |
+| hardware warps | Method | LSU gate blockage ticks | ticks / kernel cycles | C-ready warp-cycles for activation, etc. | C-free warp-cycles for compute operations |
 | --- | --- | --- | --- | --- | --- |
-| 16 | 普通融合 | 15475 | 18.08% | 0 | 0 |
-| 16 | 两阶段 | 18488 | 22.22% | 0 | 0 |
-| 16 | 三阶段 A1/U4 | 3463 | 4.31% | 35977 | 53512 |
-| 8 | 普通融合 | 21462 | 8.86% | 0 | 0 |
-| 8 | 两阶段 | 19122 | 6.81% | 0 | 0 |
-| 8 | 三阶段 A2/U4 | 8623 | 3.02% | 436115 | 58511 |
+| 16 | Conventional fusion | 15475 | 18.08% | 0 | 0 |
+| 16 | Two-stage | 18488 | 22.22% | 0 | 0 |
+| 16 | Three-stage A1/U4 | 3463 | 4.31% | 35977 | 53512 |
+| 8 | Conventional fusion | 21462 | 8.86% | 0 | 0 |
+| 8 | Two-stage | 19122 | 6.81% | 0 | 0 |
+| 8 | Three-stage A2/U4 | 8623 | 3.02% | 436115 | 58511 |
 
-三阶段在16w从18,488降到3,463个gate阻塞tick，在8w从19,122降到8,623，但BAR数量反而更多。因此“更多barrier导致更多LSU drain，从而让三阶段变慢”不能充分解释当前结果。gate仍有影响，只是不能作为单一根因，更不能用gate差额直接解释净周期差。
+The three-stage process reduced from 18,488 gate block ticks to 3,463 at 16w, and from 19,122 to 8,623 at 8w. However, the number of barriers increased instead. Therefore, the claim that “more barriers lead to more LSU drains, thus slowing down the three-stage process” cannot fully explain the current results. Gate block ticks still have an impact, but they cannot be the sole cause. Nor can the gate tick difference be used directly to explain the net cycle difference.
 
-input-ready处的等待按实际barrier计数和DXA event状态进一步分类：
+The waiting time at input-ready is further categorized according to the actual barrier count and DXA event status:
 
-| hardware warps | 方法 | 只缺DXA完成 warp-cycles | 只缺参与者 warp-cycles | 两者都缺 warp-cycles |
+| hardware warps | Method | Only DXA is needed to complete the warp-cycles. | Only the participants' warp-cycles are missing. | Both lack warp-cycles. |
 | --- | --- | --- | --- | --- |
-| 16 | 两阶段 | 321616 | 5424 | 25430 |
-| 16 | 三阶段 A1/U4 | 398584 | 134 | 18665 |
-| 8 | 两阶段 | 47000 | 708752 | 326049 |
-| 8 | 三阶段 A2/U4 | 111912 | 290634 | 267205 |
+| 16 | Two-stage | 321616 | 5424 | 25430 |
+| 16 | Three-stage A1/U4 | 398584 | 134 | 18665 |
+| 8 | Two-stage | 47000 | 708752 | 326049 |
+| 8 | Three-stage A2/U4 | 111912 | 290634 | 267205 |
 
-16w两/三阶段input-ready处主要是在等DXA完成，三阶段A1只有134 warp-cycles属于“只缺参与者”；8w两阶段则有708,752、三阶段有290,634。三阶段这些参与者等待中，可缺compute、loader或两者；`analysis.json`记录具体缺失角色，不能统一称作loader供给不足。三阶段C-ready的最后参与者在两组各16个输出中均为compute，8w activation累计等C-ready达436,115 warp-cycles，也不支持把主要瓶颈简单归为activation算术速度。
+The 16w two/three-stage input-ready phase is mainly waiting for the DXA to be completed. The three-stage A1 phase only has 134 warps-cycles, which means there are “only missing participants.” The 8w two-stage phase has 708,752 warps-cycles, and the three-stage phase has 290,634 warps-cycles. These participants in the three-stage phase are waiting, and they may be missing compute resources, loaders, or both. `analysis.json` records the specific missing roles, and it cannot be simply referred to as a shortage of loader resources. The last participants in the three-stage C-ready phase are all compute in both groups of 16 outputs. The cumulative C-ready time for the 8w activation phase reaches 436,115 warps-cycles. It is also not possible to simply attribute the main bottleneck to the arithmetic speed of activation.
 
-## 7. 目前能解释到什么程度
+## 7. Interpretation and limits
 
-**16w/K64/g2 A1为什么小幅获益：** 两个计算组仍能完整驻留，计算与activation存在真实的跨tile重叠；提前等待的消融明确损失15,338 cycles。同时该组织改变同步/LSU竞争节奏，gate阻塞显著减少。额外256KiB SMEM和更多动态指令抵消部分好处，最后比两阶段少2,769 cycles（3.33%）。这些变化相互影响，不能给15,338、gate差额、SMEM对照作算术相加。
+**16w/K64/g2 A1 Why Achieves Minor Profit Increase:**: Both computing groups remain fully resident, with real cross-tile overlaps between computations and activations. The delayed ablation results in a clear loss of 15,338 cycles. At the same time, this change alters the synchronization/LSU competition dynamics, significantly reducing gate blocking. The additional 256KiB of SMEM and more dynamic instructions offset some of the benefits. Ultimately, this results in 2,769 fewer cycles than the two-stage approach (3.33%). These changes interact with each other, and cannot be simply added together for arithmetic calculations involving 15,338, gate differences, and SMEM comparisons.
 
-**8w/K256/g4为什么三阶段输给普通融合：** 普通融合能借约两个完整计算组隐藏延迟；专用角色让完整组驻留降至约一个，并伴随较多参与者等待和额外交接。普通融合的闲置warp消融直接证明容量门槛可以造成大幅退化。三阶段虽从重叠中获益，仍为285,096 cycles，比普通融合242,342多17.64%。即使给三阶段选择此前扫描的最佳g=1，也为267,631，仍多10.44%。主因解释已从泛泛的“流水线有开销”，收敛为容量门槛、角色同步和额外动态工作共同作用。
+**Why does the 8w/K256/g4 architecture perform worse than a conventional fusion architecture in three stages?**: conventional fusion can hide latency by using approximately two complete computation groups. Specialized roles reduce the need for a complete group to reside, resulting in more participant waits and additional connections. The direct proof of capacity degradation due to idle warp dissipation in conventional fusion confirms this. Although the three-stage approach benefits from overlap, it still requires 285,096 cycles, which is 17.64% more than conventional fusion's 242,342 cycles. Even if the three-stage approach is optimized for the best g=1 scan, it still requires 267,631 cycles, which is still 10.44% more. The main explanation has shifted from a general “pipelines are costly” approach to a combination of capacity thresholds, role synchronization, and additional dynamic work.
 
-**已经排除或限制的说法：** 当前不是单纯多预留SMEM导致变慢；也不是BAR drain次数越多就一定越慢；不能只数activation warp或只看单CTA结果；本批没有可加总的精确cycle分账，也没有证明所有形状的统一主瓶颈。
+**Limits of the evidence**: The slowdown is not solely due to multiple reservations of SMEM; nor does the number of BAR drains necessarily indicate slower performance. It is not possible to simply count activation warps or focus only on the results of individual CTA. There is no accurate cycle-based allocation for this batch, nor is there any proof of a unified bottleneck for all shapes.
 
-后续若只做一项设计探索，优先考虑在8w容量紧张时复用角色上下文或缩减专用warp需求，并保留普通融合强基线和相同预取策略。若选择16w获益场景继续解释，应补一个有针对性的DXA/LSU/TCU活动时间线来判断供给节奏，不宜先取消内存可见性语义、直接设计大规模跨核队列或继续无界扫描policy。本轮数据都限于单核 timing SimX，没有新增RTL、PPA、FPGA、自动编译器/RFQ实现结论。
+If only one design exploration is carried out later, it is preferable to reuse the role context when the 8w capacity is tight, or reduce the dedicated warp requirements. Keep the conventional fusion base line and the same prefetch strategy. If the 16w benefit scenario is chosen, a targeted DXA/LSU/TCU activity timeline should be added to determine the supply rhythm. It is not advisable to cancel the memory visibility semantics, directly design large-scale cross-core queues, or continue with the unbounded scanning policy. All data in this round is limited to single-core timing SimX; there are no new RTL, PPA, FPGA, automatic compiler/RFQ implementation conclusions.
 
-## 8. 复现与产物
+## 8. Reproduction and artifacts
 
 ```bash
 EXP='experiments/cost_attribution'
@@ -155,6 +155,6 @@ python3 "$EXP/analyze_cost.py"
 python3 "$EXP/report_cost.py"
 ```
 
-`measurements.csv`为87条正式逐例数据，`analysis.json`包含20份trace的汇总和来源。每份trace有对应`*_residency.csv`、`*_activity.csv`、`*_waits.csv`；原始压缩trace、源码、kernel dump及binary保存在JSON指向的logs目录。计数口径来自固定提交的 `sfu_unit.cpp`、`wctl_unit.cpp`、`barrier_unit.cpp`、`scheduler.cpp`、`cta_dispatcher.cpp`、`core.cpp`，日志补丁由`prepare_cost.py`生成。
+`measurements.csv` contains 87 official case studies, while `analysis.json` includes summaries and sources from 20 traces. Each trace has corresponding `*_residency.csv`, `*_activity.csv`, and `*_waits.csv` entries; the original compressed traces, source code, kernel dumps, and binaries are stored in the logs directory pointed to by JSON. The counting parameters come from the fixed submissions of `sfu_unit.cpp`, `wctl_unit.cpp`, `barrier_unit.cpp`, `scheduler.cpp`, `cta_dispatcher.cpp`, and `core.cpp`, and log patches are generated by `prepare_cost.py`.
 
-开发过程中首次C往返smoke因误用WMMA的m-major累加器回读而数值失败；已改成WGMMA n-major逆映射，失败日志保留，不纳入正式测量。另一次复用观察构建目录时的Makefile路径检查失败发生在SimX执行之前，已改成幂等检查。没有放宽CPU checker或计数一致性条件。
+During the development process, the first C-round smoke experiment failed due to misuse of the WMMA m-major accumulator read. This issue has been resolved by changing to the WGMMA n-major inverse mapping. The failure logs have been retained but not included in the official measurements. Another issue occurred during the Makefile path check when reusing the build directory; this issue occurred before SimX execution and has been resolved by implementing an idempotent check. No relaxation of the CPU checker or consistency conditions for counting has been applied.

@@ -86,10 +86,10 @@ cd dataflow-pipeline-in-vortex-gpu
 
 ### Regenerate the four-mapping comparisons
 
-The final report pins experimental data to commit `5336560`. The report PDF itself is available on `main`. From the pinned checkout, Python 3.10+ can regenerate the plain-ReLU, dual-projection, and two-layer MLP summaries from their archived logs.
+On `main`, the experiment guides and generated reports are in English. The final report cites `5336560` as its data snapshot. Both revisions contain the same measurements for these comparisons. From the repository root, use Python 3.10+ to rebuild the plain-ReLU, dual-projection and two-layer MLP summaries from the archived logs.
 
 ```bash
-git checkout --detach 5336560
+# Optional: git checkout --detach 5336560  # exact revision cited in the report
 u=experiments/unified_evaluation
 python3 "$u/summarize.py" "$u/results"
 python3 experiments/four_mapping_projection/summarize.py

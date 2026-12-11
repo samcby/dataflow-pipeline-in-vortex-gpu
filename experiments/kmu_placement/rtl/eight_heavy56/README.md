@@ -1,51 +1,51 @@
-# 八块双核 RTL：K=256 的 GEMM 和 56 次 FMA 后处理
+# Eight tiles on two RTL cores: GEMM at K=256 followed by 56 FMAs
 
-本实验把[上一轮八块短流](../factorial_eight_fused/README.md)的 GEMM 从 K=16 增至 K=256，并在每个元素的 ReLU 后执行 56 次存在数据依赖的 FP32 FMA。八块均为 64×32，输入矩阵的 M=N=128。每次后处理按 `y = fma(y, 0.984375f, 0.03125f)` 更新一个寄存器，无额外输入张量。这是用于控制计算量的合成算子。[后处理实现](../../../unified_evaluation/stage_balance/post.h)
+This experiment increases the GEMM of [The last round of eight short flows](../factorial_eight_fused/README.md) from K=16 to K=256, and performs 56 instances of the FP32 FMA with data dependencies after the ReLU function for each element. The input matrices are all 64×32, with M=N=128. Each post-processing step updates a register using `y = fma(y, 0.984375f, 0.03125f)`, with no additional input tensors. This is a synthetic operator used to control the computational complexity. [Post-processing Implementation](../../../unified_evaluation/stage_balance/post.h)
 
-| 配置 | 普通融合 | 跨核成对发布、成对确认（PP） |
+| Configuration | Conventional fusion | Cross-core paired publish and paired ACK (PP) |
 | --- | --- | --- |
-| 双核分工 | 两核按奇偶各算四块，各自做 GEMM、ReLU 和 FMA | 核 0 做全部 GEMM，核 1 做全部 ReLU 与 FMA |
-| warp 分配 | 每核四个工作 warp | 核 0 的 CTA 预留八个 warp，前四个做 GEMM；核 1 的八个 warp 分摊元素 |
-| 中间结果 | 留在寄存器并写出最终 Y | 两个各 8 KiB 的全局内存槽经共享 L2 交接原始 GEMM tile |
-| 同步 | 核内输入缓冲的 barrier | 另有每块获取、每两块释放的屏障，每个槽独立的 ready/ack 序号 |
+| Dual-core Division of Labor | The two cores each have four blocks, each performing GEMM, ReLU, and FMA operations. | Core 0 performs all GEMM operations, Core 1 performs all ReLU and FMA operations. |
+| Warp Allocation | Each core has four working warps | Core 0's CTA reserves eight warps, with the first four used for GEMM; Core 1's eight warps are allocated for the elements. |
+| Intermediate results | Leave in the register and write the final Y. | Two global memory slots of 8 KiB each are shared through the L2 cache to connect to the original GEMM tile |
+| Synchronization | intra-core input buffer barrier | Additionally, there are barriers that are acquired every one, and released every two. Each slot has its own independent ready/ack sequence numbers. |
 
-两个入口位于同一设备镜像，使用同一个宿主、相同输入和相同 RTL 观察器。普通融合使用默认分派，PP 显式请求 0/1 的 CTA 放置，检查实际执行核心。每核 8 个硬件 warp、32 个 lane、发射宽度 4，启用 DXA 和 TCU，共享 L2，关闭私有 D-cache。两轮使用同一份双核 Verilated 模型与观察器。标量浮点和张量点积采用 Vortex 的 DPI 后端，发射、操作数、访存与同步通路走 RTL。[模型编译参数](../system-results/rtlsim_dpi_verilator.stamp) · [内核及宿主改动](heavy.patch)
+Both entries are located in the same device image, using the same host, the same inputs, and the same RTL observer. conventional fusion uses default allocation, while PP explicitly requests CTA placement for 0/1 cores. Check the actual execution cores. Each core has 8 hardware warps, 32 lanes, a firing width of 4, with DXA and TCU enabled, shared L2, and private D-cache disabled. Both rounds use the same dual-core Verilated model and observer. Scalar floating-point and tensor dot products use Vortex's DPI backend. The firing, operand, memory access, and synchronization paths follow RTL principles. [Model Compilation Parameters](../system-results/rtlsim_dpi_verilator.stamp) · [Kernel and Host Changes](heavy.patch)
 
-## 验证与计时
+## Verification and Timing
 
-每个映射都计算 16,384 个最终值。主机用整数点积和 FP32 的 `std::fma` 做逐元素校验；独立 Python 参考逐步舍入至 FP32，生成原始 GEMM 和后处理结果。普通融合应保持两个未用槽的 NaN 及零标志；PP 应留下 tile 6、7 的原始 GEMM 值，两个 ready 和 ack 序号均应为 7、8。[独立数值参考](reference.py) · [金标准摘要](results/gold.txt)
+Each mapping calculates 16,384 final values. The host performs element-wise verification using integer dot products and `std::fma` in FP32; the independent Python reference is step-by-step rounded to FP32, generating the original GEMM and post-processing results. The conventional fusion should retain the NaN and zero flags from the two unused slots; the PP should keep the original GEMM values from tiles 6 and 7, and both the ready and ack sequences should be 7 or 8. [Independent Numerical References](reference.py) · [Golden Standard Summary](results/gold.txt)
 
-设备周期取各自的 `RUN_BEGIN` 到 `RUN_END busy=0`，含启动和收尾。L2 扫描周期为至少一个 bank 正在扫描的拍数，四个 bank 同时扫描只算一拍。LSU 的 fence_lock 可与扫描重叠。逐块输出进度采用每块最后一条最终 Y 写请求被 LSU 接受的时刻，最终完成仍以设备空闲为准。
+The device cycles through their respective `RUN_BEGIN` to `RUN_END busy=0`, including the start and end phases. The L2 scanning cycle is the number of times each bank is being scanned; when four banks are scanning simultaneously, it's counted as one cycle. The fence_lock of the LSU can overlap with the scanning process. The progress is output based on the last Y write request received by the LSU for each block. The final completion is still determined by whether the device is idle.
 
-两次 RTL 均完成了 16,384 个输出的逐元素校验，输出哈希相同，为 `10717481984264398632`。普通融合的偶数块由核 0 写、奇数块由核 1 写；PP 的全部最终输出由核 1 写。两组的张量微操作总数均为 16,384。独立核对设备反汇编与退休事件，两个映射各有 28,672 条满 32 lane 的 `fmadd.s` 退休，即 **917,504 次有效元素 FMA**。其中普通融合每核执行 458,752 次，PP 全部在核 1。八块中每块最终输出的 64 条 SIMD 写请求均核对了 lane 0 的地址与数值。PP 还核对了每块原始 GEMM 的 64 次写槽和 64 次读槽，六次覆盖前均已收到旧 ack，每对的两块输出都发起写回后才发第一个 ack。[FMA 退休计数](results/fma_commits.csv) · [逐块输出与槽次序](results/tile_progress.csv)
+Both RTLs completed 16,384 element-by-element checks for the output, and the output hashes were identical, which is `10717481984264398632`. In the conventional fusion, even blocks were written by core 0, and odd blocks by core 1; the final output of PP was written by core 1. The total number of tensor micro-operations for both groups was 16,384. The independent checkers processed the disassembly and retirement events of the device. There were 28,672 full 32-lane `fmadd.s` retirements for each mapping, which is **917,504 valid elements using FMA**. In the conventional fusion, each core performed 458,752 operations, while PP was entirely performed by core 1. The 64 SIMD write requests for each of the eight blocks were checked for the address and value of lane 0. PP also checked the 64 write slots and 64 read slots of each original GEMM operation. Six overwrites were received an old ack before each pair of blocks was written back before the first ack was sent. [FMA Retirement Count](results/fma_commits.csv) · [Block-by-block Output and Slot Order](results/tile_progress.csv)
 
-## 八块实测
+## Measurements for eight tiles
 
-| RTL 工作负载 | 普通融合 | 跨核 PP | PP / 融合耗时 | PP 多用周期 |
+| RTL workload | Conventional fusion | Cross-core PP | PP / fusion time | Excess PP cycles |
 | --- | ---: | ---: | ---: | ---: |
-| K=16，ReLU，1 个消费 warp | 16,588 | 265,106 | 15.98× | 248,518 |
-| K=256，ReLU + 56 FMA，8 个消费 warp | **165,561** | **962,190** | **5.81×** | **796,629** |
+| K=16, ReLU, 1 consumer warp | 16,588 | 265,106 | 15.98× | 248,518 |
+| K=256, ReLU + 56 FMA, 8 consumers per warp | **165,561** | **962,190** | **5.81×** | **796,629** |
 
-相对倍率缩小，绝对差额增加了 **548,111 拍**。普通融合处理重负载时，耗时增至轻负载的 9.98 倍；PP 增至 3.63 倍。重载 timing SimX 的宿主 MCYCLE 读数分别为 163,641 与 260,788（1.59×）。SimX 的计数覆盖启动前到事件等待返回的区间，RTL 表中的设备边沿不含主机操作。[RTL 指标](results/comparison.csv) · [跨负载对照](results/workload_comparison.csv) · [SimX 计数](results/simx_counters.csv)
+The relative scaling has decreased, while the absolute difference has increased for **548,111 Pixels**. When performing conventional fusion processing under heavy loads, the time required is 9.98 times that under light loads; the PP has increased by 3.63 times. The MCYCLE readings for the heavy load timing SimX are 163,641 and 260,788 (1.59×). The SimX count covers the period from startup to event waiting for a return. The device edges in the RTL table do not include host operations. [RTL Metrics](results/comparison.csv) · [Cross-Load Comparison](results/workload_comparison.csv) · [SimX Counts](results/simx_counters.csv)
 
-### 为什么跨核仍慢
+### Why is cross-core still slow?
 
-**796,629 拍的差额中，690,024 拍（86.62%）落在 L2 扫描，另有 106,605 拍的非扫描差额。** 普通融合在设备计时区间内没有 L2 扫描。PP 的每个 bank 启动了 330 次扫描，轻负载时是 84 次。所有扫描都发生在某一个核的 LSU 等待内存屏障期间。下表按同一拍的硬件状态计数，两核等待屏障的时间在这些实测中没有重叠。[逐核屏障与扫描交集](results/fence_windows.csv)
+**Out of the 796,629 peta differences, 690,024 peta (86.62%) fell into the L2 scanning category. There were also 106,605 peta that did not fall under scanning.**: conventional fusion does not have L2 scanning within the device's timing interval. Each bank of PP initiates 330 scans, which is 84 scans at light load. All scans occur during the time when one core's LSU is waiting for memory barriers. The table below counts the hardware states at the same clock, and the time spent waiting for barriers by two cores does not overlap in these measurements. [Per-core Barrier and Scan Intersection](results/fence_windows.csv)
 
-| PP 运行 | 生产核进入屏障等待次数 | 期间 L2 扫描周期 | 消费核进入屏障等待次数 | 期间 L2 扫描周期 |
+| PP run | Producer fence-wait entries | L2 scan cycles during producer waits | Consumer fence-wait entries | L2 scan cycles during consumer waits |
 | --- | ---: | ---: | ---: | ---: |
-| 轻负载 | 16 | 125,260 | 12 | 50,136 |
-| 重负载 | 16 | 113,286 | 96 | 576,738 |
+| Light load | 16 | 125,260 | 12 | 50,136 |
+| Heavy Load | 16 | 113,286 | 96 | 576,738 |
 
-重载的八个消费 warp 每个都执行八次获取屏障和四次成对释放屏障。消费核屏障窗口内的扫描比轻负载多 526,602 拍，生产核窗口内则少 11,974 拍。相抵后扫描差额扩大 **514,628 拍**，占两轮绝对差额增量的 **93.89%**。屏障等待时其他 warp 仍可推进；重载 PP 有 2,902 条满 32 lane 的 FMA 指令恰在消费核屏障窗口内退休。这些观察定位了时间花在哪些状态，单独改变消费 warp 数或屏障策略才能量出各自的净代价。
+Each of the eight reloading consumer cores performs eight fetch barriers and four paired release barriers. The scan ratio within the consumer core barrier window is 526,602 times higher than that in the producer core window, by 11,974 times. After accounting for this difference, the overall scan ratio increases by **514,628 Pixels**, which accounts for the **93.89%** increase in the absolute difference between the two rounds. Other warps can continue to progress while the barrier waits; there are 2,902 full 32-lane FMA instructions with a duration of 2,902 that retire within the consumer core barrier window. These observations identify the time spent in various states, allowing us to quantify the net costs of changing the number of consumer warps or barrier strategies individually.
 
-差距持续出现在中段。以每两块的最后一条输出写请求为界，首对之后的三对，普通融合分别用 **39,383、39,832、38,583** 拍，PP 分别用 **228,921、237,956、232,691** 拍。最后一次输出写请求到设备空闲分别只占 1,702 和 6,476 拍。此处同时改变了 K、后处理强度和消费 warp 数；早期长流 SimX 的 56-FMA 门槛还使用逐块交接。八块的成对协议实验单独回答这一个工作点。[逐对进度与排空](results/pair_progress.csv) · [长流 SimX 的条件](../../../unified_evaluation/tile_stream/fma_sensitivity/RESULTS.md)
+The gap persists between completed pairs. Measuring from the last output-write request of one pair to that of the next, the three intervals after the first pair take **39,383, 39,832 and 38,583** cycles for conventional fusion, versus **228,921, 237,956 and 232,691** for PP. The final write request to device idle takes only 1,702 and 6,476 cycles, respectively. K, post-processing intensity and consumer warp count all change in this comparison. The earlier 56-FMA long-stream SimX crossover used per-tile handoff. This paired eight-tile result applies to its own configuration. [Pair progress and final drain](results/pair_progress.csv) · [Long-stream SimX configuration](../../../unified_evaluation/tile_stream/fma_sensitivity/RESULTS.md)
 
-![八块双核的周期差额和逐块输出进度](results/heavy_comparison.png)
+![Eight dual-core cycles' difference and block-by-block output progress](results/heavy_comparison.png)
 
-## 复现
+## Reproduction
 
-在仓库根目录使用 Python 3.10+。以下命令从归档日志重新生成表格，最后一条加 `--plot` 可重新绘图，需要 Matplotlib。
+Use Python 3.10+ in the root directory of the repository. The following command generates a table from the archived logs. The last entry with `--plot` can be redrawn, requiring Matplotlib.
 
 ```bash
 p=experiments/kmu_placement/rtl/eight_heavy56
@@ -54,7 +54,7 @@ python3 "$p/tile_progress.py" "$p/results"
 python3 "$p/compare_workloads.py" "$p/results" --plot
 ```
 
-从头运行需先按[八块 PP 镜像与宿主的构建说明](../factorial_queue_eight/README.md)准备 Vortex v3.0、原始应用及双核 DPI 观察器。下面的脚本在 Linux/WSL 单独构建本次应用并跑两组 timing SimX，然后并行启动两个独立 RTL 进程。
+To run the experiment from scratch, you need to prepare Vortex v3.0, the original application, and a dual-core DPI observer using [Instructions for Building Eight PP Mirrors and Hosts](../factorial_queue_eight/README.md). The following script builds the application separately on Linux/WSL, runs two sets of timing SimX, and then launches two independent RTL processes in parallel.
 
 ```bash
 p=experiments/kmu_placement/rtl/eight_heavy56
@@ -66,4 +66,4 @@ python3 "$p/tile_progress.py" "$out"
 python3 "$p/compare_workloads.py" "$out" --plot
 ```
 
-固定这组重载、双槽和成对交接后，[消费侧四个与八个工作 warp 的同镜像对照](../eight_heavy56_w4/README.md)单独测量参与 warp 数对 L2 扫描与设备时间的影响。
+After fixing this set of reloading, double-trough, and paired connections, [Four and eight working warps on the consumer side, with identical mirrors](../eight_heavy56_w4/README.md) individually measured the impact of the number of warps involved on L2 scanning and device time.

@@ -1,64 +1,64 @@
-# 两个多 GEMM 任务在四种 Vortex 映射上的实测对照
+# Four Vortex mappings for independent projections and a two-layer MLP
 
-在同一双核上，**独立投影的赢家随 K 改变**。K=64 时由 Arch 2 Fusion 领先；K=256 时，Arch 3 的核内流水在 SimX 和 RTL 上都领先。**两层 MLP 更适合给 Arch 4 的两颗核都分配 GEMM**。第一层输入宽度 D=192 时，Arch 4 在 SimX 排第二，在 RTL 排第四。同一输入下，RTL 用时为 Arch 2 的 3.75 倍。
+On the same two-core GPU, conventional fusion (Arch 2) wins for independent projections at K=64. At K=256, the intra-core pipeline (Arch 3) wins in both SimX and RTL. The dependent MLP gives both cores GEMM work under Arch 4. At input width D=192, Arch 4 ranks second in SimX and fourth in RTL, taking 3.75× the RTL cycles of Arch 2.
 
-## 两个任务如何映射
+## Workloads and mappings
 
-| | 两个独立投影 | 有依赖的两层 MLP |
+| Mapping | Two independent projections | Two-layer MLP |
 |---|---|---|
-| 数值任务 | 共用 X，计算 ReLU(XW₀)、ReLU(XW₁)，每个投影 32 列。权重沿列并排。 | H = FP16(ReLU(XW₁))，Y = ReLU(HW₂)。隐藏与输出均为 32 列，第一层输入宽度为 D。 |
-| Arch 1 · Separate kernels | 两核运行 3 个 kernel，依次打包、计算 GEMM、执行 ReLU。 | 每层重复打包、GEMM、激活，共 6 次启动；第一层激活还写出 FP16 的 H。 |
-| Arch 2 · Conventional fusion | 以 32 列为一个 tile 的宽度，两核按奇偶 tile 分配。每核恰好完成一个投影及其 ReLU。 | 两核各取一半 64 行块，每核的 4 个 compute warp 连续算完两层，中间结果留在核内。 |
-| Arch 3 · Intra-core pipeline | 与 Arch 2 的 tile 归属一致，每核用 1 个 loader warp、4 个 GEMM warp 和 1 个 ReLU warp。 | 每核同样算完整的两层。W4 预取输入，W0–W3 算两次 GEMM，W5 执行激活、层间精度转换和最终输出。 |
-| Arch 4 · Cross-core pipeline | 保留项目原始切分。Core 0 计算两个投影的全部 GEMM，Core 1 从双槽队列读取中间 tile 后执行 ReLU。 | Core 0 计算第一层 GEMM，Core 1 做层间激活与转换、第二层 GEMM 及最终 ReLU。两核间经双槽队列逐 tile 传递 8 KiB FP32 中间块。 |
+| Computation | Compute ReLU(XW₀) and ReLU(XW₁) from a shared X. Each projection produces 32 columns. The weight matrices are concatenated along the column dimension. | H = FP16(ReLU(XW₁)), Y = ReLU(HW₂). The hidden and output widths are both 32. D is the first-layer input width. |
+| Arch 1 · Separate kernels | Both cores run three kernels: packing, GEMM and ReLU. | Repeat packing, GEMM and activation for each layer, for six launches in total. The first activation also writes H in FP16. |
+| Arch 2 · Conventional fusion | With 32-column tiles and alternating tile ownership, each core computes one full projection and its ReLU. | Each core takes half the 64-row tiles. Its four compute warps run both layers consecutively and keep the intermediate result on the core. |
+| Arch 3 · Intra-core pipeline | Tile ownership matches Arch 2. Each core uses one loader warp, four GEMM warps and one ReLU warp. | Each core runs both layers. W4 prefetches inputs, W0–W3 perform both GEMMs, and W5 handles activation, precision conversion and final output. |
+| Arch 4 · Cross-core pipeline | Core 0 performs both GEMMs. Core 1 reads intermediate tiles from a two-slot queue and applies ReLU. | Core 0 performs the first GEMM. Core 1 applies the intermediate ReLU and precision conversion, performs the second GEMM and applies the final ReLU. Each intermediate FP32 tile occupies 8 KiB in the two-slot queue. |
 
-两任务均使用 FP16 乘法输入和 FP32 累加，无附加 FMA。四种映射在同任务、形状和种子下读取相同的输入与权重，逐元素通过 CPU 参考校验，最终输出哈希一致。核放置和 tile 计数在各次运行中核查。两层 MLP 的 Arch 2 与 Arch 4 使用同一镜像、同一套 W0 发起的双缓冲预取；上轮探索使用单缓冲。这一页的四方排名全部使用本轮实测值。
+Both workloads use FP16 inputs and FP32 accumulation, with no added FMAs. Each matched run uses the same inputs, weights and seed. All four mappings passed elementwise CPU-reference checks and produced matching output hashes. Core placement and tile counts were checked for every run. The MLP comparison uses the same device image and W0-issued double-buffered prefetch for Arch 2 and Arch 4. The earlier exploratory study used single buffering. All four-way rankings below use measurements from the matched study.
 
-## 八个输出 tile 的周期
+## Device cycles for eight output tiles
 
-独立投影取 M=256，MLP 取 M=512。表内均为种子 1。每行内周期越少越好。对于独立投影，K 是两个投影共同的归约维度；对于 MLP，D 只改变第一层，第二层的归约维度固定为 32。不同任务的绝对周期不用于评价架构优劣。
+The projections use M=256 and the MLP uses M=512. All rows use seed 1. Compare cycles within a row. K is the shared reduction dimension for both projections. For the MLP, D changes only the first layer; the second-layer reduction dimension stays at 32.
 
-| 任务 | 后端 | Arch 1 Separate | Arch 2 Fusion | Arch 3 Intra-core | Arch 4 Cross-core |
+| Workload | Backend | Arch 1 Separate | Arch 2 Fusion | Arch 3 Intra-core | Arch 4 Cross-core |
 |---|---|---:|---:|---:|---:|
-| 独立投影，K=64 | SimX | 66,143 | **27,834** | 36,918 | 67,982 |
-| 独立投影，K=64 | RTL | 68,967 | **27,843** | 37,041 | 397,612 |
-| 独立投影，K=256 | SimX | 191,130 | 85,772 | **77,076** | 164,578 |
-| 独立投影，K=256 | RTL | 195,642 | 87,415 | **72,102** | 510,889 |
-| 两层 MLP，D=32 | SimX | 152,100 | **109,706** | 289,823 | 181,400 |
-| 两层 MLP，D=32 | RTL | **150,823** | 157,541 | 290,276 | 770,137 |
-| 两层 MLP，D=192 | SimX | 291,742 | **158,914** | 311,965 | 198,937 |
-| 两层 MLP，D=192 | RTL | 282,090 | **215,234** | 315,498 | 806,301 |
+| Independent projections, K=64 | SimX | 66,143 | **27,834** | 36,918 | 67,982 |
+| Independent projections, K=64 | RTL | 68,967 | **27,843** | 37,041 | 397,612 |
+| Independent projections, K=256 | SimX | 191,130 | 85,772 | **77,076** | 164,578 |
+| Independent projections, K=256 | RTL | 195,642 | 87,415 | **72,102** | 510,889 |
+| Two-layer MLP, D=32 | SimX | 152,100 | **109,706** | 289,823 | 181,400 |
+| Two-layer MLP, D=32 | RTL | **150,823** | 157,541 | 290,276 | 770,137 |
+| Two-layer MLP, D=192 | SimX | 291,742 | **158,914** | 311,965 | 198,937 |
+| Two-layer MLP, D=192 | RTL | 282,090 | **215,234** | 315,498 | 806,301 |
 
 ![Two matched four-way comparisons normalized to conventional fusion](../experiments/four_mapping_chain/four_mapping_cycles.png)
 
-**计时口径影响短 MLP 的排名。** 上表沿用项目的设备周期口径。SimX 取每次启动的 MCYCLE 增量，RTL 取每次 RUN_BEGIN 到 RUN_END（busy=0）的周期差。Arch 1 加总各 kernel 的设备窗口，包含每次排空。Arch 2–4 均只启动一次。RTL 还提供同一观察器时钟上的首次启动至最终空闲跨度，其中包含该驱动的提交、阶段切换与测量间隔。
+**The timing window changes the ranking for the short MLP.** SimX reports the MCYCLE increment per launch. RTL counts from RUN_BEGIN to RUN_END (busy=0). The first table sums these device windows for Arch 1, including each drain. Arch 2–4 each launch once. The RTL observer also measures elapsed time from first launch to final idle, including submission, stage changes and the driver's measurement gaps.
 
-| Arch 1，8 tiles | kernel 窗口之和 | 启动之间的间隔 | 首次启动至最终空闲 |
+| Arch 1, 8 tiles | Sum of kernel windows | Gaps between launches | First launch to final idle |
 |---|---:|---:|---:|
-| 独立投影，K=64 | 68,967 | 23,545 | 92,512 |
-| 独立投影，K=256 | 195,642 | 31,840 | 227,482 |
-| 两层 MLP，D=32 | 150,823 | 55,807 | 206,630 |
-| 两层 MLP，D=192 | 282,090 | 68,361 | 350,451 |
+| Independent projections, K=64 | 68,967 | 23,545 | 92,512 |
+| Independent projections, K=256 | 195,642 | 31,840 | 227,482 |
+| Two-layer MLP, D=32 | 150,823 | 55,807 | 206,630 |
+| Two-layer MLP, D=192 | 282,090 | 68,361 | 350,451 |
 
-D=32 的 RTL 中，Arch 1 在设备窗口之和上比 Arch 2 少 6,718 周期，而整个驱动序列比 Arch 2 多 49,089 周期。若关注从首次启动到拿到最终设备结果的延迟，两组 MLP 的 RTL 赢家都是 Arch 2。两种口径都排除了首次提交前的主机输入准备以及末次完成后的结果回读和 CPU 校验。
+At D=32, Arch 1 uses 6,718 fewer RTL cycles than Arch 2 inside the kernel windows, but takes 49,089 more cycles from first launch to final idle. By the latter measure, Arch 2 wins both RTL MLP comparisons. Both measures exclude host input preparation before the first launch and readback and CPU validation after completion.
 
-## 为什么双投影和两层 MLP 得出不同结论
+## Why the two workloads differ
 
-- **独立投影可以直接按输出归属分核。** K=64 的 8-tile 测量中，Arch 2 的每核 TCU 发射数都是 2,048，Arch 4 的两核分别为 4,096 和 0。原 Arch 4 额外经过队列，RTL 用时为 Fusion 的 14.28 倍。K=256 时，核内专职 loader 和计算 warp 的映射领先，Arch 3 的 RTL 周期比 Arch 2 少 17.52%。同一程序镜像内的四方结果独立于之前“按行分核 / 按投影分核”的两方实验。
-- **有层间依赖时，Arch 4 的第二颗核确实参与矩阵乘法。** D=192 的 8-tile SimX 中，按层时两核 TCU 发射分别为 12,288 和 2,048；按 tile 的 Arch 2 两核各为 7,168，总数都是 14,336。Arch 4 在 SimX 用了 Arch 2 的 1.25 倍周期，优于 Arch 1 和 Arch 3。换到 RTL，使用同一任务时两者分别为 806,301 和 215,234 周期；Arch 4 运行期间有 560,197 周期至少一个 L2 bank 在扫描，占 69.48%。在 D=32 的 RTL 上，按层分工用时为 Fusion 的 4.89 倍；D=192 把相对差距缩小到 3.75 倍。这个占比描述与执行重叠的扫描活动，不能直接换算为可省去的周期。
-- **较长数据流在 SimX 中缩小了差距。** D=192 时，8、16、64 个 tile 的 Arch 4 / Arch 2 周期比分别为 1.25、1.21、1.16。固定 8 个 tile、把 D 从 32 增至 256 时，这一比值由 1.65 降至 1.17。11 组 MLP 形状的 SimX 四方对照均由 Arch 2 领先。RTL 只复核了表中 8-tile 的两种宽度。
-- **核内专职 warp 的收益取决于每个阶段实际做的事。** 在独立投影中，W5 处理简单 ReLU；在两层 MLP 中，W5 还要做整块中间激活的 FP32→FP16 转换，并参与两次核内交接。表中指标给出整个实现的实测排序，未单独测量每一项的贡献。
+- **Independent projections can be assigned by output ownership.** At K=64 and eight tiles, Arch 2 issues 2,048 TCU operations per core. Arch 4 issues 4,096 on Core 0 and none on Core 1. With the extra queue handoff, Arch 4 takes 14.28× the RTL cycles of fusion. At K=256, dedicated loader and compute warps give Arch 3 17.52% fewer RTL cycles than Arch 2. This matched four-way comparison is separate from the earlier row-versus-projection placement control.
+- **The second core performs useful GEMM work on the dependent MLP.** At D=192 and eight tiles in SimX, layer placement gives the two cores 12,288 and 2,048 TCU issues. Tile placement under Arch 2 gives each core 7,168. Both total 14,336. Arch 4 takes 1.25× Arch 2's SimX cycles and beats Arch 1 and Arch 3. In RTL the same workload takes 806,301 cycles on Arch 4 and 215,234 on Arch 2. At least one L2 bank scans during 560,197 cycles (69.48%) of the Arch 4 run. The RTL ratio falls from 4.89× at D=32 to 3.75× at D=192. Scan activity can overlap execution, so this fraction does not measure recoverable cycles.
+- **Longer streams narrow the gap in SimX.** At D=192, Arch 4 takes 1.25×, 1.21× and 1.16× the Arch 2 cycles at 8, 16 and 64 tiles. At eight tiles, increasing D from 32 to 256 reduces the ratio from 1.65× to 1.17×. Arch 2 leads all 11 four-way SimX MLP shape comparisons. RTL covers the two eight-tile widths in the table.
+- **Specialization depends on what the activation warp does.** W5 applies a simple ReLU in the projections. In the MLP it also converts a full intermediate tile from FP32 to FP16 and participates in two intra-core handoffs. The experiments measure the complete implementations. They do not isolate these costs individually.
 
-本实验检验的是固定双核、逐 tile READY/ACK 和能够在核内暂存的 32 列隐藏层。负载充分独立时，项目现有 Fusion 已经能用上两颗 TCU。存在真实生产者与消费者时，按层分工可以改善资源利用，但每个 tile 仍要支付跨核交接成本。这里的结果限定于上述 Vortex 配置。
+These results apply to two fixed cores, per-tile READY/ACK and a 32-column hidden layer that fits in local shared memory. Fusion already uses both TCUs for independent work. Layer placement gives both cores useful work on the dependent MLP, while retaining a cross-core handoff on every tile.
 
-## 测量覆盖与复核
+## Coverage and reproduction
 
-| 任务 | Timing SimX | Verilated RTL |
+| Workload | Timing SimX | Verilated RTL |
 |---|---|---|
-| 独立投影 | M∈{128,256,512} × K∈{64,256} × 两个种子 × 四种映射，共 48 次 | M=256、K∈{64,256}、种子 1、四种映射，共 8 次 |
-| 两层 MLP | 8、16 tiles 各测 D∈{32,64,128,192,256}，另测 64 tiles、D=192，种子 1、四种映射，共 44 次 | 8 tiles、D∈{32,192}、种子 1、四种映射，共 8 次 |
+| Independent projections | M∈{128,256,512} × K∈{64,256} × two seeds × four mappings = 48 runs | M=256, K∈{64,256}, seed 1, four mappings = 8 runs |
+| Two-layer MLP | D∈{32,64,128,192,256} at 8 and 16 tiles, plus D=192 at 64 tiles; seed 1, four mappings = 44 runs | 8 tiles, D∈{32,192}, seed 1, four mappings = 8 runs |
 
-每次在表中计为一个完整映射运行。Arch 1 的内部 kernel 启动分别记录。双投影的逐次结果及阶段明细见[运行说明与原始日志](../experiments/four_mapping_projection/README.md)和[全形状 CSV](../experiments/four_mapping_projection/results/cycles.csv)。MLP 的四方结果见[全形状 CSV](../experiments/four_mapping_chain/comparison.csv)，各实现的脚本和日志见 [Arch 1](../experiments/four_mapping_chain/separate)、[Arch 2 与 Arch 4](../experiments/four_mapping_chain/shared_warps) 和 [Arch 3](../experiments/four_mapping_chain/intra)。在项目目录下依次运行以下命令可从已保存日志重建比较数据与图。
+Each run measures one mapping. The launches within Arch 1 are recorded separately. See the [projection run instructions and logs](../experiments/four_mapping_projection/README.md), [projection results by shape](../experiments/four_mapping_projection/results/cycles.csv), and [MLP results by shape](../experiments/four_mapping_chain/comparison.csv). The MLP implementations and logs are available for [Arch 1](../experiments/four_mapping_chain/separate), [Arch 2 and 4](../experiments/four_mapping_chain/shared_warps), and [Arch 3](../experiments/four_mapping_chain/intra). From the repository root, rebuild the comparison and plot from the saved logs:
 
 ```bash
 python experiments/four_mapping_projection/summarize.py

@@ -1,42 +1,42 @@
-# 同一个线程多算四个独立元素，能补回两个 warp 的性能吗？
+# Can four additional independent elements per thread recover performance with two warps?
 
-[上一轮](../eight_heavy56_w2/README.md)把消费核从四个工作 warp 减到两个。内存屏障变少了，但处理八个 tile 的时间增加，整次 RTL 运行慢了 31,133 周期。这次保留两个消费 warp，将每个线程一次处理的独立输出元素从四个增到八个。一个元素的下一次 FMA 仍要用到上一次的结果，不同元素则可以交错计算。
+[The previous round](../eight_heavy56_w2/README.md) reduced the number of consumer cores from four working warps to two. The number of memory barriers decreased, but the time to process eight tiles increased, resulting in a 31,133-cycle delay in the overall RTL run. By retaining two consumer warps, the number of independent output elements processed by each thread increased from four to eight. The next FMA operation for one element still requires the previous result, but different elements can be calculated in an alternating manner.
 
-## 对照条件
+## Experimental controls
 
-核 0 的四个工作 warp 处理 GEMM，核 1 处理 ReLU 和每个元素连续的 56 次 FP32 FMA。M=N=128、K=256、种子为 1，输出分为八块 64×32 的 tile。双核共享 L2、两个 8 KiB 槽、每两块一起发布和确认、每个 CTA 的 256 个线程及 0/1 核分配均与上轮相同。模型启用 DXA 和 TCU，采用 DPI 标量浮点与张量点积后端。
+Core 0 has four working warps handling GEMM, while Core 1 handles ReLU and 56 FP32 FMA operations for each consecutive element. M=N=128, K=256, seed is 1. The output is divided into eight 64×32 tiles. Both cores share L2, two 8 KiB buffers, and the release and confirmation are done in pairs. Each CTA has 256 threads, and the core allocation is the same as the previous round. The model enables DXA and TCU, using DPI scalar floating-point and tensor dotbackend.
 
-本轮在一个设备镜像内编入两个循环版本，进入消费阶段时一次选定。四元素与八元素版本使用同一个后处理函数，每组连续计算 56 轮，然后写回这些元素。两 warp × 四元素是本轮改动的基线；另外同镜像重测四 warp × 四元素，判断两 warp 的优化能否追上原有较快方案。新增分支及编译会改变指令布局，因此计算收益采用本轮重测值。[代码改动](elements.patch) · [后处理函数](../../../unified_evaluation/stage_balance/post.h)
+This iteration incorporates two versions within one device image, with selection made at the consumption stage. The four-element and eight-element versions use the same post-processing function. Each group is calculated for 56 iterations, and then these elements are written back. Two warps × four elements are the baseline of this iteration's modification. Additionally, the same image is used to retest four warps × four elements, to determine whether the optimization of two warps can keep up with the original faster solution. The new branches and compilation will change the instruction layout, so the computational benefits are based on the values obtained from this iteration's retesting. [Code Changes](elements.patch) · [Post-processing Function](../../../unified_evaluation/stage_balance/post.h)
 
-## 实测结果
+## Measured results
 
-**双 warp 从每线程四个增至八个独立输出，RTL 端到端慢了 3,208 周期（0.49%）。** 与同镜像的四 warp × 四元素相比，八元素方案多用 43,338 周期（6.99%）。三组均计算并校验了 16,384 个输出，哈希均为 `10717481984264398632`；各执行 16,384 个张量微操作、917,504 次有效元素 FMA，六次槽覆盖都在上一代 ack 之后，最终两槽 ready 和 ack 均为 7、8。
+**The dual warp has increased from four independent outputs per thread to eight. This resulted in a 3,208 cycles (0.49%) delay from the RTL end to end.** Compared to the same mirror with four warps × four elements, the eight-element solution uses 43,338 cycles (6.99%). All three groups calculated and verified 16,384 outputs, with all hash values being... `10717481984264398632` Each execution unit performs 16,384 tensor micro-operations, 917,504 valid element FMA operations. All six slots are covered after the previous generation ack. Ultimately, both the two slots with ready and ack values of 7 and 8.
 
-| 消费 warp × 每线程独立元素 | RTL 端到端 | 有 L2 扫描 | 读槽到输出窗口内无扫描 | 窗口外无扫描 | timing SimX |
+| Consumer warps × independent elements per thread | End-to-end RTL cycles | L2 scan cycles | Non-scan cycles from slot read to output | Non-scan cycles outside that window | Timing SimX |
 | --- | ---: | ---: | ---: | ---: | ---: |
 | 2 × 4 | 660,314 | 217,862 | 312,604 | 129,848 | 423,260 |
 | 2 × 8 | 663,522 | 217,998 | 310,162 | 135,362 | 427,387 |
 | **4 × 4** | **620,184** | 325,976 | 161,499 | 132,709 | **271,519** |
 
-上一轮的两个四元素基线分别为 659,316 和 628,183 周期。本轮对应的两 warp 基线多了 998 周期，四 warp 基线少了 7,999 周期。主表三档共用新镜像、宿主和硬件。[同镜像比较](results/effects.csv) · [跨镜像控制](results/controls.csv)
+The two four-element baselines of the previous round were 659,316 and 628,183 cycles, respectively. The two warps corresponding to this round have 998 more cycles, while the four-warps baseline has 7,999 fewer cycles. The main table has three levels, all sharing the same new mirror, host, and hardware. [Compare with the same image.](results/effects.csv) · [Cross-image Control](results/controls.csv)
 
-### 循环少跑了一半，FMA 的退休节奏几乎相同
+### The number of loops was reduced by half, and the retirement rate of FMA is almost the same
 
-反汇编与核 1 的退休记录显示，两 warp 的四元素和八元素版本分别在四个和八个独立浮点寄存器上累加。整个运行中各有 28,672 条满 32 lane 的 FMA 指令退休。八元素版本将一批元素的 56 轮计算从 128 个 warp 级批次降到 64 个，内层循环回跳从 7,168 次降到 3,584 次。两版的内层 FMA 循环均无 LSU 请求。每个批次内，在同一个发射槽上相邻两条 FMA 退休的平均间隔分别为 **19.498 和 19.499 周期**。这些数据能直接度量退休速率；进一步区分发射、操作数准备与 FPU 接收的限制，需要对应的信号。[执行的指令和循环统计](results/loop_activity.csv)
+The disassembly and core 1 retirement records show that the two-warp four-element and eight-element versions accumulate on four and eight separate floating-point registers, respectively. During the entire execution, there were 28,672 full 32-lane FMA instructions retired. The eight-element version reduces the 56 rounds of calculations for a batch of elements from 128 warp-level batches to 64. The inner loop backtracking is reduced from 7,168 to 3,584 times. Both versions have no LSU requests for the inner FMA loops. Within each batch, the average interval between the retirement of two adjacent FMA instructions on the same issue slot is **19.498 cycles and 19.499 cycles**. These data can directly measure the retirement rate. To further distinguish between issues, operand preparation, and FPU reception limitations, corresponding signals are needed. [Instructions Executed and Loop Statistics](results/loop_activity.csv)
 
-逐块从第一条到最后一条 FMA 退休的跨度相加，八元素版本从 309,467 减至 304,177 周期，省下 5,290 周期。首条 FMA 前的时间多了 1,038 周期，末条 FMA 到发出最后一条输出写请求多了 1,810 周期，读槽到输出的八个窗口实际共省 **2,442** 周期。在这些窗口内，按使用栈指针作为基址的指令统计，LSU 接受的栈读请求从 5 次升至 168 次。请求数并不能直接换算成独占延迟。[逐块时间](results/tile_service.csv) · [完整运行分段](results/service_summary.csv)
+The total duration from the first FMA retirement to the last is added together. In the eight-element version, this decreases from 309,467 cycles to 304,177 cycles, saving 5,290 cycles. There are 1,038 more cycles before the first FMA, and 1,810 cycles from the last FMA to the moment the last output write request is issued. In total, **2,442** cycles are saved across the eight output windows. Within these windows, counting instructions that use stack pointers as base addresses, the number of stack read requests received by LSU increases from 5 to 168. The number of requests cannot be directly converted into exclusive latency. [Block-by-block Time](results/tile_service.csv) · [Complete Execution Segment](results/service_summary.csv)
 
-### 省下的时间花在了哪里
+### Where has the saved time been spent?
 
-这两档的逐块消费窗口都没有 L2 扫描。八元素版本在窗口外多了 **5,514 个非扫描周期**，其中 4,014 个落在消费核读到正确的 ready 序号到首次请求该 tile 的数据之间，1,415 个落在启动或前块写出到下一次成功读 ready 之间，最后排空另多 85 个非扫描周期。两档消费核均执行 16 次获取 fence 和 8 次释放 fence，每个 L2 bank 都扫描 104 次，总扫描时间仅多 **136** 周期。合并这三项，端到端差额为 **−2,442 + 5,514 + 136 = +3,208 周期**。以每对的最后一条输出写请求划界，四段分别多用 1,300、628、545 和 638 周期，最终排空多 97 周期。[屏障与扫描](results/fence_roles.csv) · [各对输出与排空](results/pair_progress.csv)
+Both sets of block consumption windows do not include L2 scanning. The eight-element version has an additional **5,514 non-scanning cycles** outside the window. Of these, 4,014 fall between the time when the consumer core reads the correct ready sequence up to the first request for that tile, 1,415 fall between the time when the initial write or previous block writes are completed until the next successful read of the ready sequence. Finally, there are an additional 85 non-scanning cycles. Both sets of consumer core perform 16 fetches of the fence and 8 releases of the fence. Each L2 bank is scanned 104 times, with the total scanning time only increasing by **136** cycles. Combining these three factors gives a total difference of **−2,442 + 5,514 + 136 = +3,208 cycles** cycles. Using the last output write request for each pair as a boundary, the four segments each take an additional 1,300, 628, 545, and 638 cycles, resulting in a total of 97 more cycles for the final drain. [Barriers and Scans](results/fence_roles.csv) · [Each pair of outputs and final drain](results/pair_progress.csv)
 
-![三组 RTL 端到端分解和每对输出的时间变化](results/interleave.png)
+![Time variation of three sets of RTL end-to-end decomposition and each pair of outputs](results/interleave.png)
 
-## 计时与复现
+## Timing and reproduction
 
-RTL 端到端周期从启动计到设备返回空闲。四个 L2 bank 中任一正在扫描，当拍就计一次。逐块消费窗口从首个队列数据读请求到最后一个输出写请求（含首末拍）。消费窗口内、外的非扫描周期，加上所有扫描周期，正好等于整次运行时间。SimX 比较各自在宿主启动和等待事件返回之间的 MCYCLE 差值。
+The RTL end-to-end cycle is from the start of the process to the return of the device to idle state. Any of the four L2 banks is scanning at any given time, and each scan is counted as one cycle. The block consumption window includes the request to read data from the first queue to the last write request (including the first and last cycles). The non-scanning cycles inside and outside the consumption window, plus all scanning cycles, exactly equal the total runtime of the process. SimX compares the differences in MCYCLE between each process during the host startup and waiting for event returns.
 
-下面的命令从归档的完整日志重建表格。Python 3.10+ 可运行数值分析；`--plot` 额外使用 Matplotlib。
+The following command reconstructs the table from the complete log archive. Numerical analysis is performed with Python 3.10+; Matplotlib is used additionally by `--plot`.
 
 ```bash
 p=experiments/kmu_placement/rtl/eight_heavy56_ilp
@@ -45,7 +45,7 @@ python3 "$p/tile_service.py" "$p/results" --plot
 python3 "$p/loop_activity.py" "$p/results"
 ```
 
-从头仿真时，先按[上一轮的复现步骤](../eight_heavy56_w2/README.md#复现)准备二 warp 应用、双核 Verilated 模型与观察器。回到仓库根目录，使用同一 Linux/WSL 环境运行下列命令。`--jobs 3` 为三组启动独立进程；内存有限时可用 `--jobs 1`。
+During the initial simulation, prepare two warps, a dual-core Verilated model, and an observer using [The steps taken in the previous round of reproduction attempts.](../eight_heavy56_w2/README.md#reproduction). Return to the root directory of the repository and run the following commands using the same Linux/WSL environment. `--jobs 3` involves starting three independent processes; use `--jobs 1` when memory is limited.
 
 ```bash
 p=experiments/kmu_placement/rtl/eight_heavy56_ilp
@@ -57,4 +57,4 @@ python3 "$p/tile_service.py" "$out" --plot
 python3 "$p/loop_activity.py" "$out"
 ```
 
-下一轮在同一镜像上增加[逐条 FMA 的 RTL 探针](../eight_heavy56_fma_trace/README.md)，追踪取指、记分牌、操作数收集、FPU 接收以及退休，用来解释同一发射槽的约 19.5 周期间隔。
+In the next round, add [FMA's RTL Probes](../eight_heavy56_fma_trace/README.md) to the same image. Track instructions, scoreboards, operand collection, FPU reception, and retirement. This will help explain the approximately 19.5-week interval for the same launch slot.

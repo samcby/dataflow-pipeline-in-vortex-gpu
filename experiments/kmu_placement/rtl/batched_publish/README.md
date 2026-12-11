@@ -1,44 +1,44 @@
-# 双槽 GEMM–ReLU 队列：逐块发布与成对发布
+# Per-tile and paired publication in a two-slot GEMM–ReLU queue
 
-问题是四个 GEMM warp 能否把两个 tile 的可见性同步合在一起做。对照版本中，每个 warp 写完一个 tile 就执行一次内存屏障，四个 warp 到齐后，leader 发布这个 tile 的 `ready`。成对发布版本中，每个 warp 先写两块，再执行一次屏障。四个 warp 到齐后，leader 先后发布这两块各自的 `ready`。消费核仍逐块轮询、做 ReLU、写回、发 `ack`。生产者每次复用槽前仍检查该槽旧一代的 `ack`。[生产核改动](publish_pair.patch)
+The question is whether four GEMM warps can synchronize the visibility of two tiles together to perform operations. In the reference version, each warp performs a memory barrier after writing one tile. After all four warps have completed, the leader releases the `ready` of that tile. In the paired release version, each warp first writes two tiles and then performs another memory barrier. After all four warps have completed, the leader releases the respective `ready` of these two tiles. The consumer cores still poll each tile in turn, perform ReLU operations, write back, and release the `ack`. The producer still checks the `ack` of the slot before reusing it each time. Finally, the [producer core Changes](publish_pair.patch) is released.
 
-两个版本都用 M=64、N=128、K=16、seed=1，生成四个 64×32 的 tile。核 0 的四个 warp 做 GEMM，核 1 的一个 warp 做 ReLU，两个 8 KiB 槽位于共享 L2。双核 Verilator 模型的点积使用 DPI，缓存、LSU、DXA 和张量指令发射走 RTL。分别在新进程中以 `split 16 1 0,1` 运行。两次测量的宿主程序、RTL 模型和观察器相同，测量窗口都是设备启动到设备返回空闲。[系统配置与原始基线](../SYSTEM.md) · [镜像校验值](results/images.sha256)
+Both versions use M=64, N=128, K=16, and seed=1. Four 64×32 tiles are generated. The four warps of core 0 perform GEMM, and one warp of core 1 performs ReLU. Two 8 KiB slots are located in the shared L2. The dot product in the dual-core Verilator model uses DPI. Cache, LSU, DXA, and tensor instructions are emitted from the RTL. Both versions are run in new processes using `split 16 1 0,1`. The host program, RTL model, and observer for both measurements are the same. The measurement window is from device startup to device returning idle status. [System Configuration and Original Baseline](../SYSTEM.md) · [Image Verification Value](results/images.sha256)
 
-## 正确性
+## correctness
 
-两种发布策略在 SimX 和 RTL 上均通过 CPU 逐元素校验。8,192 个输出的哈希都是 `8943531074603557669`；两槽中最后保留的 4,096 个原始 FP32 GEMM 值全部匹配参考结果，最终 ready 和 ack 在槽 0 为 3、槽 1 为 4。两版都有四块从核 0 传到核 1，全部 512 个张量微操作都由核 0 发射。[逐块 RTL 日志](results/rtl_single.log) · [成对 RTL 日志](results/rtl_pair.log) · [逐块 SimX](results/simx_single.log) · [成对 SimX](results/simx_pair.log)
+Both release strategies are validated through CPU element-by-element checks in both SimX and RTL. All 8,192 output hashes are equal to `8943531074603557669`; the last 4,096 original FP32 GEMM values retained in both slots match the reference results. The final ready and ack values are 3 in slot 0 and 4 in slot 1. Both versions have four tensor microoperations transferred from core 0 to core 1, and all 512 tensor microoperations are initiated by core 0. [Block-by-block RTL Log](results/rtl_single.log) · [Paired RTL Logs](results/rtl_pair.log) · [Block-by-block SimX](results/simx_single.log) · [Paired SimX](results/simx_pair.log)
 
-独立的 RTL LSU 观察器用反汇编匹配每个 tile 的 64 条 SIMD 浮点存储指令，再用 L2 原子事件对齐槽和代际。成对版中，生产核在第 57,383 周期成功读到槽 0 的旧 ack，第 57,856 周期才发出对该槽的首次覆盖；槽 1 对应为 74,290 和 74,762。两次相差 473 和 472 周期。成对版的两批数据中，第二块均已发出最后一条槽写指令，随后生产核才发布该批的第一个 ready。[逐槽写入与代际顺序](results/slot_stores.csv)
+The independent RTL LSU observer matches the 64 SIMD floating-point store instructions for each tile using disassembly. It then uses L2 atomic events to align the slots and generations. In the paired version, the producer core successfully reads the old ack from slot 0 at cycle 57,383, and issues the first overwrite for that slot at cycle 57,856. Slot 1 corresponds to 74,290 and 74,762. There is a difference of 473 and 472 cycles between the two occurrences. In the two batches of data, the second batch has already issued the last slot write instruction, and the producer core releases the first ready of that batch. [Strip-writing and Generation-order](results/slot_stores.csv)
 
-## RTL 对照
+## RTL Comparison
 
-所有时刻以各自的设备启动为零点。发布取生产核的原子写在 L2 提交的时刻，成功读取取消费核第一次在 L2 读到对应序号的时刻。扫描周期按“至少一个 bank 在扫描”计数，同一拍只算一次。
+All moments are initialized to zero using their respective devices. The moment when the atomic operation to fetch the producer core is written is recorded in L2. The moment when the consumer core is successfully read for the first time is recorded in L2 at the corresponding index. The scanning cycle is counted based on "at least one bank being scanned"; the same operation is only counted once.
 
-| 指标 | 逐块发布 | 两块一起发布 | 成对减逐块 |
+| Metric | Per-tile publish | Paired publish | Paired minus per-tile |
 | --- | ---: | ---: | ---: |
-| 首个 ready 发布 | 38,687 | 40,893 | +2,206 |
-| 消费核首次读到首个 ready | 38,707 | 40,959 | +2,252 |
-| 首个 ready 发布至设备返回空闲 | 164,701 | 96,707 | −67,994 |
-| 生产核 fence 次数 | 16 | 8 | −8 |
-| 消费核 fence 次数 | 8 | 8 | 0 |
-| 每个 L2 bank 开始扫描的次数 | 78 | 45 | −33 |
-| 至少一个 L2 bank 在扫描的周期 | 162,731 | 93,886 | −68,845 |
-| 所有 L2 bank 都未扫描的周期 | 40,657 | 43,714 | +3,057 |
-| **设备端到端周期** | **203,388** | **137,600** | **−65,788** |
+| The first ready release | 38,687 | 40,893 | +2,206 |
+| The consumer core reads the first ready for the first time | 38,707 | 40,959 | +2,252 |
+| The first ready version has been released on the device, and it now returns idle status. | 164,701 | 96,707 | −67,994 |
+| Number of producer core Fence Cycles | 16 | 8 | −8 |
+| Number of Consumer Core Fences | 8 | 8 | 0 |
+| Number of Scans Starting with Each L2 Bank | 78 | 45 | −33 |
+| At least one L2 bank during the scanning cycle | 162,731 | 93,886 | −68,845 |
+| All L2 banks that have not been scanned | 40,657 | 43,714 | +3,057 |
+| **End-to-end cycle on the device side** | **203,388** | **137,600** | **−65,788** |
 
-成对发布将端到端周期降低 32.35%，加速比为 1.48×。按缓存状态拆分，扫描减少 68,845 周期（42.31%），同期非扫描时间增加 3,057 周期。按发布划分，第一次发布晚了 2,206 周期，之后至设备完成缩短 67,994 周期。这是对同一个 65,788 周期净收益的两种分解。[两版计数器](results/summary.csv) · [逐项差额](results/comparison.csv)
+The paired releases reduced the end-to-end cycle by 32.35%, with an acceleration ratio of 1.48×. Split by cache status, the scanning reduced by 68,845 cycles (42.31%), while the non-scanning time increased by 3,057 cycles. By release division, the first release was delayed by 2,206 cycles, and the subsequent releases reduced the time by 67,994 cycles. These are two different decompositions of the same net gain of 65,788 cycles. [Two-Version Counter](results/summary.csv) · [Individual Differences](results/comparison.csv)
 
-## 第一块为何晚发布、早完成
+## Why the first tile is published later but completes earlier
 
-逐块版中，消费者处理 tile 0 时，生产核正要单独发布 tile 1。在消费者首次读到 tile 0 的 ready 到发布 ack 的 46,128 周期内，生产核有 30,270 周期在等 fence，L2 有 37,580 周期在扫描。成对版中的两条 ready 只相隔 113 周期；消费核处理 tile 0 的窗口里，生产核等 fence 的周期降为 0，L2 扫描降到 8,342 周期，消费核自身的 fence 从 8,447 变为 8,453 周期。第一次 ack 因此从 84,835 提前到 57,368。最后一块的消费窗口在两版中恰好都是 16,041 周期。[四块的 ready、ack 与扫描窗口](results/handoffs.csv)
+In the block-based version, when the consumer processes tile 0, the producer is about to release tile 1 separately. Within the 46,128 cycles from when the consumer first reads the ready state of tile 0 to when it receives an ack, the producer waits for the fence for 30,270 cycles, and the L2 cache scans for 37,580 cycles. In the paired version, the two ready states are only 113 cycles apart. During the consumer's processing of tile 0, the producer's waiting time for the fence drops to 0, the L2 cache scans reduce to 8,342 cycles, and the consumer's own waiting time for the fence changes from 8,447 to 8,453 cycles. As a result, the first ack is delayed from 84,835 to 57,368 cycles. The last processing window for both versions is exactly 16,041 cycles. [Four blocks of ready, ack, and scanning windows](results/handoffs.csv)
 
-这次测量展示了成对发布对短 K、四个 tile、一个 ReLU warp 的作用。普通融合在上一轮的同一配置下耗时 10,859 周期，该基线未在本轮重跑。[同配置普通融合测量](../gemm_trace/README.md)
+This measurement demonstrates the effect of paired releases on short K, four tiles, and one ReLU warp. The standard fusion took 10,859 cycles at the same configuration from the previous round; this baseline was not rerun in this round. [Conventional fusion under the same configuration](../gemm_trace/README.md)
 
-固定两块一起发布后，接下来的[消费核确认粒度实验](../batched_ack/README.md)测量了合并 ack 对扫描、等槽和端到端时间的影响。
+After releasing both components together, the subsequent [Consumer Core Confirmation Granularity Experiment](../batched_ack/README.md) measurements examined the impact of combining ack pairs on scanning, slot matching, and end-to-end time.
 
-## 复现
+## Reproduction
 
-从仓库根目录，在装有 Python 3.10 或更高版本的环境中执行以下命令，可以从归档日志复核时间与正确性。第二条分析还会读取上次同一逐块镜像的 LSU 追踪，并逐条核对它与本次逐块重跑的 L2 原子事件。
+From the root directory of the repository, execute the following command in an environment with Python 3.10 or higher. This command can be used to review the timing and correctness of the archived logs. The second analysis will also read the LSU tracking from the last block-by-block image, and compare each L2 atomic event with the current block-by-block rerun.
 
 ```bash
 p=experiments/kmu_placement/rtl/batched_publish
@@ -46,7 +46,7 @@ python3 "$p/analyze.py" "$p/results"
 python3 "$p/slot_reuse.py" "$p/results"
 ```
 
-重跑仿真需先按[系统构建说明](../SYSTEM.md)准备 Vortex v3.0 的双核环境和仓库对应的工具链。以下命令在 WSL 中运行，结果写入单独目录。
+To rerun the simulation, you need to prepare the Vortex v3.0 dual-core environment and the toolchain corresponding to the repository using [System Construction Instructions](../SYSTEM.md). The following command runs the simulation in WSL, with the results written to a separate directory.
 
 ```bash
 p=experiments/kmu_placement/rtl/batched_publish
@@ -63,4 +63,4 @@ python3 "$p/analyze.py" "$out"
 python3 "$p/slot_reuse.py" "$out"
 ```
 
-如需重新采集逐块版本的 LSU 追踪，可在完成 `prepare-lsu` 后运行 `python3 experiments/kmu_placement/rtl/gemm_trace/core_run.py split "$out"`，然后给 `slot_reuse.py` 加上 `--single-core-trace "$out/rtl_core_split.log.gz"`。
+To re-collect the block-by-block version of the LSU tracking, you can run `python3 experiments/kmu_placement/rtl/gemm_trace/core_run.py split "$out"` after completing `prepare-lsu`, and then add `--single-core-trace "$out/rtl_core_split.log.gz"` to `slot_reuse.py`.

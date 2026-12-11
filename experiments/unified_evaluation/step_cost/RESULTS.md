@@ -1,50 +1,50 @@
-# K=256 单槽、双槽的逐步 TCU 发射归因
+# Per-step TCU issue timing with one or two output slots at K=256
 
-复现上一轮的两份 kernel 二进制，两核各计算 8 个输出 tile。每个 tile 沿 K 切成 16 步（编号 0–15，每步宽 16），每步四个 warp 各执行 32 次有效 WGMMA 微操作。同一 tile 以该核首次有效发射为零点，每步对齐到相同输出、相同 K 块及相同 warp 的程序顺序。每一步计自己的首次到末次发射区间，再计上一步末次发射与本步首次发射之间的间隔。第 0 步只计本步区间。16 步之和精确等于上一轮的 tile 首末发射跨度。
+Replicating the two copies of the previous round's kernel binary, with each core calculating 8 output tiles. Each tile is divided into 16 steps along the K axis (numbered 0–15, with each step being 16 units wide). Each step has four warps, each performing 32 effective WGMMA microoperations. The same tile is considered to have its first effective issue at zero, and each step is aligned to the same output, same K-block, and same warp program order. Each step counts its own first to last issue interval, and also the interval between the last issue of the previous step and the first issue of this step. The 0th step only counts its own interval. The sum of the 16 steps exactly equals the span of the first and last issues of the previous round's tiles.
 
-## 3,644 周期来自哪些 tile
+## Which tiles contribute to the 3,644 cycles?
 
-所有差值均为双槽减单槽，单位是模拟设备周期。core 0 的八个 tile 合计 115,487 → 119,131 周期。从启动到完成，双槽另有首次发射前 +315、tile 之间 −574、末次发射后 −144，整链净增 3,241 周期。core 1 自身 tile 内净增 3,171 周期，两核运行在同一时钟轴上。
+All differences are calculated as the difference between two slots, measured in simulation device cycles. Core 0's eight tiles totaled 115,487 → 119,131 cycles. From startup to completion, there was an additional +315 cycle for the initial launch, a -574 cycle for the tiles, and a -144 cycle after the final launch. The net increase for the entire chain was 3,241 cycles. Core 1's tiles alone saw a net increase of 3,171 cycles. Both cores operate on the same clock axis.
 
-| core 0 tile | 0 | 2 | 4 | 6 | 8 | 10 | 12 | 14 | 合计 |
+| Core 0 tile | 0 | 2 | 4 | 6 | 8 | 10 | 12 | 14 | Total |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| 步间间隔差 | +54 | +92 | +365 | +2,471 | −3,545 | −5,469 | +1,840 | +990 | −3,202 |
-| 步内首末发射跨度差 | +47 | +125 | +938 | −3,296 | +5,741 | +7,122 | −2,595 | −1,236 | +6,846 |
-| 净差 | +101 | +217 | +1,303 | −825 | +2,196 | +1,653 | −755 | −246 | **+3,644** |
+| Difference between step intervals | +54 | +92 | +365 | +2,471 | −3,545 | −5,469 | +1,840 | +990 | −3,202 |
+| The difference in the range of launches at the beginning and end of each step | +47 | +125 | +938 | −3,296 | +5,741 | +7,122 | −2,595 | −1,236 | +6,846 |
+| Net Difference | +101 | +217 | +1,303 | −825 | +2,196 | +1,653 | −755 | −246 | **+3,644** |
 
-- tile 8 的第 0 步净增 653；第 2、4、6、8、10、12、14 步分别增加 115、277、238、250、247、209、223。
-- tile 10 的第 2–12 步连续变慢，每步增加 143–188，合计 1,762，超过该 tile 的净增量。
-- tile 4 有清晰的奇偶交替。第 2–14 步中的偶数步每步增加 619–761，第 1–13 步中的奇数步每步减少 353–582。单看最慢的一步会高估该 tile 的净成本。
+- Step 0 of tile 8 increases by 653; steps 2, 4, 6, 8, 10, 12, 14 increase by 115, 277, 238, 250, 247, 209, 223 respectively.
+- Steps 2–12 of tile 10 gradually slow down, with an increase of 143–188 in each step, totaling 1,762. This exceeds the net increment of this tile.
+- Tile 4 has a clear pattern of alternating odd and even elements. In steps 2–14, even-numbered steps increase by 619–761 each, while odd-numbered steps from steps 1–13 decrease by 353–582 each. If we only consider the slowest step, we may overestimate the net cost of that tile.
 
-[全部 tile 与 K 步的差值图](results/step_deltas.png) · [逐步差值表](results/step_deltas.csv)
+[Difference Map for All Tiles and Step K](results/step_deltas.png)  ·  [Step-by-Step Difference Table](results/step_deltas.csv)
 
-## 同一批周期怎样归属
+## How to assign the same batch of cycles
 
-下表对 core 0 的 tile 内周期做互斥划分。步间从前一步末次发射的下一拍开始计，到达事件若早于窗口则裁剪掉。先记录最后一个计算 warp 到达，再检查 loader 到达，随后等两笔 DXA 搬运通知到齐、输入 ready barrier 放行。实测的 1,024 个逻辑步记录（两槽配置 × 两种子 × 两核 × 128 步）都满足“放行时刻等于上述条件的最晚时刻”。
+The following table shows the mutual exclusion division of cycles within the tile for core 0. The steps are counted starting from the next frame after the last issue from the previous step. If the arrival event occurs earlier than the window, it is cropped out. First, record the arrival of the last computing warp, then check the arrival of the loader. After that, wait until both DXA handling notifications arrive and the input ready barrier is released. The 1,024 logical steps recorded in the actual measurement (two slots × two subtypes × two cores × 128 steps) all meet the condition that “the release moment is equal to the latest moment when the above conditions are met”.
 
-| 位置 | 观测状态 | 单槽 | 双槽 | 差值 |
+| Location | Observed state | One slot | Two slots | Difference |
 |---|---|---:|---:|---:|
-| 步间 | 等到四个计算 warp 全到输入 barrier | 8,236 | 8,191 | −45 |
-| 步间 | 计算 warp 都到后单等 loader 到达 | 0 | 0 | 0 |
-| 步间 | 五个 warp 均到，仍等本步 DXA 完成通知 | 11,176 | 15,232 | +4,056 |
-| 步间 | 输入 barrier 放行后到首次有效 TCU 发射 | 50,488 | 43,275 | −7,213 |
-| 步内 | 至少一个 block 有效发射 | 9,452 | 10,426 | +974 |
-| 步内 | 全核无有效发射，且至少一个待发计算微操作的 TCU 操作数未就绪 | 35,030 | 40,838 | +5,808 |
-| 步内 | 其余无有效发射的周期 | 1,105 | 1,169 | +64 |
+| Inter-frame | Wait until all four computing warps have reached the input barrier. | 8,236 | 8,191 | −45 |
+| Inter-frame | Calculating the warp until the single arrival of the loader | 0 | 0 | 0 |
+| Inter-frame | All five warps have been completed. Still waiting for the notification from the completion of this step of DXA. | 11,176 | 15,232 | +4,056 |
+| Inter-frame | Time from barrier release to the first valid TCU launch | 50,488 | 43,275 | −7,213 |
+| Within each step | At least one block is effectively emitted | 9,452 | 10,426 | +974 |
+| Within each step | All cores have no valid issues, and at least one TCU operand waiting to be emitted is not ready. | 35,030 | 40,838 | +5,808 |
+| Within each step | Periods without any valid issues | 1,105 | 1,169 | +64 |
 
-输入 barrier 的 DXA 等待增量 4,056 中，tile 4 单独贡献 3,862；tile 8 贡献 42，tile 10 为 0。所有计入该项的周期，都与**本步**的 DXA worker 忙区间重合。汇总到整个 core 0，放行后的首发提前，足以抵消新增的 barrier 等待。放行后的窗口包含标量地址生成、操作数加载、调度及 TCU 首发准备。
+In the DXA wait increment of 4,056 for the input barrier, tile 4 contributes 3,862 individually; tile 8 contributes 42, and tile 10 contributes 0. All the cycles that contribute to this item overlap with the busy periods of the **This step** DXA worker. Summed up for the entire core 0, the post-release timing is sufficient to offset the additional barrier wait. The post-release window includes scalar address generation, operand loading, scheduling, and TCU initial preparation.
 
-tile 8、10 的主要差别出现在步内。两者分别多出 5,192 和 6,431 个“无有效发射且 TCU 操作数未就绪”周期，而 tile 6、12 在这项上分别减少 2,948 和 2,332。core 1 也出现同样的整体趋势：步间 −3,117，步内 +6,288，其中操作数未就绪的无发射周期 +5,252。
+The main difference between tile 8 and 10 lies within the steps. Both have an additional 5,192 and 6,431 cycles with "no valid issues and TCU operands not ready," respectively. In contrast, tile 6 and 12 have reduced numbers by 2,948 and 2,332, respectively. The same overall trend is observed for core 1: a decrease of 3,117 between steps, and an increase of 6,288 within steps. Additionally, there are 5,252 cycles with no issues due to unready operands.
 
-## 一步的实例
+## One-step instance
 
-core 0、tile 10、第 7 步，两个配置在所有 warp 到齐后等 DXA 的周期都为零。单槽的四个 warp 同时首次发射，并在该步第 65 拍同时完成末次发射。双槽下四个 warp 的首发偏移分别为 0、0、4、659，末次发射偏移为 586、586、655、721。两者都执行 128 个计算微操作。步内跨度从 66 增至 722，其中无发射且操作数未就绪从 27 增至 616。下一步输入的 DXA worker 在本步发射区间内从忙 0 周期增至 581 周期；前置间隔同时缩短 491，故整步净增 165。
+Core 0, tile 10, step 7: Both configurations have zero DXA cycles when all warps are aligned. In the single-slot configuration, the four warps fire simultaneously at the first time, and the last firing occurs at the 65th cycle of this step. In the two-slot configuration, the initial firing offsets of the four warps are 0, 0, 4, 659, and the last firing offsets are 586, 586, 655, 721. Both configurations perform 128 computational microoperations. The span within the step increases from 66 to 722, and the number of operations without firing or with unready operands increases from 27 to 616. The DXA worker input in the next step increases from a busy 0 cycle to 581 cycles during the firing interval; the pre-interval also shortens by 491, resulting in a net increase of 165 for the entire step.
 
-观察器直接采样了 SimX 在 TCU 输入端发现非 setup WGMMA 微操作尚未执行、且操作数 ready 位为零的分支。求交时只计全核当拍无有效发射的周期。DXA worker 忙包括等待内存，重叠计数不代表同一拍同一 bank 上两个请求相争。时间线支持“下一步搬运更常与拉长的本步发射区间重合、warp 发射更分散”，尚不能确定其中多少来自具体的共享内存 bank 冲突、操作数缓冲补充或 warp 调度。
+The observer directly sampled the branches in SimX where a non-setup WGMMA microoperation was found at the TCU input, and the operand ready bit was zero. During intersection, only the periods when the entire core has no valid issue are counted. The DXA worker's busyness includes waiting for memory; overlapping counts do not represent two requests competing for the same bank and the same period. The timeline supports the scenario where “next-step handling often coincides with the extended current issue period, while warp issues are more dispersed.” It is still uncertain how much of this variation comes from specific shared memory bank conflicts, operand buffer replenishment, or warp scheduling.
 
-## 复现与校验
+## Reproduction and validation
 
-在统一基线的 Linux 环境、unified_evaluation 目录运行：
+Run in the Linux environment on the unified baseline, in the unified_evaluation directory:
 
 ```bash
 bash run.sh step_cost /tmp/project20-step-cost
@@ -52,7 +52,7 @@ python3 -B step_cost/analyze.py /tmp/project20-step-cost
 python3 step_cost/plot.py /tmp/project20-step-cost
 ```
 
-对已有数据可将路径换成 `step_cost/results`。绘图需要 Matplotlib 和 NumPy。四次运行均通过数值验证，硬件配置、各版本二进制、阶段计数、输出校验以及上一轮已有的每条 TCU/输出 barrier 时间戳均逐项匹配。每步可恢复同核两笔 DXA 事务，从接单到完成的区间长度汇总与硬件模型的 worker 周期计数一致。两个种子的绝对时刻、逐 warp 偏移和归因数值一致。
+For existing data, the path can be replaced with `step_cost/results`. Plotting requires Matplotlib and NumPy. All four runs passed numerical validation. Hardware configuration, various versions of binaries, stage counts, output verification, and the timestamps of each TCU/output barrier from the previous round were all matched item by item. Each step can restore two DXA transactions on the same core, and the summary of the interval from order receipt to completion is consistent with the worker cycle count of the hardware model. The absolute times of the two seeds, the warp-based offsets, and the attribution values are all consistent.
 
-[逐步绝对与相对时间戳](results/steps.csv) · [逐 tile 分解](results/tile_deltas.csv)
+[Step-by-step Absolute and Relative Timestamps](results/steps.csv)  ·  [Tile Decomposition](results/tile_deltas.csv)
 

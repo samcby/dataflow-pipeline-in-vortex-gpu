@@ -1,46 +1,46 @@
-# 双核 SimX 环形队列实验
+# A two-core ring queue in SimX
 
-在 Vortex v3.0 上，两个核通过原子序号完成了全部 48 组握手。使用普通 load/store 传送数据时，私有 D-cache 配置有 16 组出现数据错误。关闭私有 D-cache 并保留共享 L2 后，24 组全部通过。逐次记录见 [measurements.csv](results/measurements.csv)。
+In Vortex v3.0, two cores completed all 48 sets of handshakes using atomic sequences. When using regular load/store operations to transfer data, 16 sets had data errors in the private D-cache configuration. By disabling the private D-cache and retaining the shared L2, all 24 sets passed successfully. The progress is recorded in [measurements.csv](results/measurements.csv).
 
-## 配置与检查
+## Configuration and Inspection
 
-用定稿脚本在另一输出目录独立复跑了全部 48 组。两次生成的完整测量 CSV 逐字节相同，SHA-256 为 `b98e9ad889762b594115ed4db25e6eaf07bcd822315178a68d3ba6d234b9e35c`。
+All 48 sets of tests were run independently in another output directory, using the finalized script. The fully generated CSV files are identical bit by bit. The SHA-256 hash value is `b98e9ad889762b594115ed4db25e6eaf07bcd822315178a68d3ba6d234b9e35c`.
 
-- 上游提交 `7fe19369587c087f902c3e2bc2add612aa910a95`，RV32，toolchain v3.0.1。单 cluster，2 核，每核 8 warp、32 lane，socket size 1，共享 1 MiB L2，L3 关闭。缓存对照使用每核 16 KiB write-through D-cache 或关闭 D-cache。两组设备二进制的 SHA-256 相同。
-- 一个 kernel 启动两个单线程 CTA，由现有 KMU 派发。每次实测生产者在 core 0，消费者在 core 1。每个 CTA 只用一个 lane，以便逐元素检查可见性并建立标量基线。
-- 每个槽的 ready、ack 和数据位于不同缓存行。消费者先普通读取所有待测槽中的初值，再通过原子 start 标志允许生产者开始。生产者检查上一轮 ack，写入带轮次、种子和元素位置的值，执行 fence，原子发布 ready。消费者原子轮询精确的序号，执行 fence，读回并检查每个字，确认后才允许复用槽。轮询和发布在反汇编中分别为 amoadd.w.aqrl 和 amoswap.w.aqrl。
-- 载荷为 0、4 B、1 KiB 或 8 KiB。深度为 1、2 或 4。每次 32 轮，两个输入种子为 1、2026。主机独立校验每轮数据和、最终序号、角色位置、完成轮数和超时。初始化检查用于确认消费者在生产前实际读过旧数据。
+- Upstream submission: `7fe19369587c087f902c3e2bc2add612aa910a95`, RV32, toolchain v3.0.1. Single cluster, 2 cores, 8 warps per core, 32 lanes, socket size 1, 1 MiB L2 shared memory, L3 disabled. Cache configuration: 16 KiB write-through D-cache per core, or D-cache disabled. The binary SHA-256 values of the two sets of devices are identical.
+- A kernel starts two single-threaded CTAs, distributed by the existing KMU. In each test, the producer is on core 0, and the consumer is on core 1. Each CTA uses only one lane, allowing for element-by-element checking of visibility and establishing a scalar baseline.
+- The “ready” status, “ack” values, and data for each slot are stored in different cache lines. Consumers first read the initial values of all the slots that need to be tested. Then, they use the atomic “start” flag to allow the producer to begin processing. The producer checks the results of the previous round of operations, writes values containing the number of iterations, seed value, and the position of the elements, then performs a “fence” operation. Finally, it performs an atomic release of the results. Consumers perform atomic polling on precise sequence numbers. They execute the “fence” mechanism, read back each character, and verify them before allowing the slot to be reused. The polling and publishing processes are implemented in the disassembly phase, with corresponding files being amoadd.w.aqrl and amoswap.w.aqrl.
+- The payload can be 0, 4 B, 1 KiB, or 8 KiB. The depth can be 1, 2, or 4. There are 32 rounds per iteration, with two input seeds being 1, 2026. The host independently verifies the data for each round, as well as the final sequence number, role position, number of rounds completed, and timeout. Initialization checks are used to ensure that the consumer has actually read the old data before producing new data.
 
-## 控制信号与数据可见性
+## Control Signals and Data Visibility
 
-两种种子的错误计数相同。下表是开启 D-cache 后每次运行的错误字数，分母为 32 轮检查的总字数。纯序号实验在全部深度通过。
+The error counts for both seeds are the same. The table below shows the number of errors per run after enabling the D-cache, with the denominator being the total number of checks over 32 rounds. The pure sequence experiment succeeded at all depths.
 
-| 每轮载荷 | 深度 1 | 深度 2 | 深度 4 |
+| Payload per round | Depth 1 | Depth 2 | Depth 4 |
 |---|---:|---:|---:|
 | 4 B | 32 / 32 | 32 / 32 | 32 / 32 |
 | 1 KiB | 8,192 / 8,192 | 8,192 / 8,192 | 8,192 / 8,192 |
 | 8 KiB | 65,536 / 65,536 | 63,488 / 65,536 | 0 / 65,536 |
 
-最小失败案例中，消费者已收到第 1 轮序号，却从数据地址读到预热值 `0xAAAAAAAA`。两核均完成 32 轮，最终 ready 和 ack 都正确。关闭 D-cache 后，用相同设备代码和输入即可读到正确数据。这与固定版本对 SimX fence 的说明一致：在 write-through L1 上，fence 负责 LSU 排序，消费者可能继续命中旧的缓存行。参见[上游一致性说明 §6](https://github.com/vortexgpgpu/vortex/blob/7fe19369587c087f902c3e2bc2add612aa910a95/docs/designs/multicache_amo_coherence.md#6-the-two-regimes)。
+In the minimum failure case, the consumer has received the first round of serial numbers, but the preheat value `0xAAAAAAAA` is read from the data address. Both cores have completed 32 rounds, and both the ready and ack values are correct. After disabling the D-cache, the correct data can be read using the same device code and input. This is consistent with the description of the SimX fence in the fixed version: on write-through L1, the fence is responsible for LSU sorting, and the consumer may continue to hit the old cache line. See [Explanation of Upstream Consistency §6](https://github.com/vortexgpgpu/vortex/blob/7fe19369587c087f902c3e2bc2add612aa910a95/docs/designs/multicache_amo_coherence.md#6-the-two-regimes).
 
-带缓存的 8 KiB、深度 4 是一次通过的边界案例。四个槽合计 32 KiB，超过消费者的 16 KiB L1，结果与容量或冲突替换相容。精确替换行为需要用 cache trace 验证。深度 4 的 4 B 与 1 KiB 两组仍会失败。
+The 8 KiB cache, with a depth of 4, is a boundary case for one-pass processing. Four slots total 32 KiB, exceeding the consumer's 16 KiB L1. The result is compatible with capacity or conflict replacement. Exact replacement behavior needs to be verified using cache trace. Two sets of 4 B and 1 KiB with a depth of 4 will still fail.
 
-## 正确路径的交接周期
+## Handoff cycles under the validated protocol
 
-以下为关闭 D-cache 的测量。稳态周期取消费者在完成第 8 轮和第 32 轮时的设备周期差，除以 24；两种种子得到相同的表中结果。首轮延迟从消费者预读完毕、即将发布 start 开始，到首次确认完毕为止。轮询、数据生成、标量写读和校验均在计时窗口内。
+The following is the measurement for disabling the D-cache. The steady-state cycle is calculated as the difference in device cycles between the 8th and 32nd rounds, divided by 24; both seeds yield the same result in the table. The first-round delay starts from when the consumer finishes reading the data and is about to release the start, until the first confirmation is completed. Polling, data generation, scalar write/read, and verification all occur within the timing window.
 
-| 每轮载荷 | 深度 1，cycles/item | 深度 2，cycles/item | 深度 4，cycles/item |
+| Payload per round | Depth 1 (cycles/item) | Depth 2 (cycles/item) | Depth 4 (cycles/item) |
 |---|---:|---:|---:|
-| 仅序号 | 929.88 | 902.54 | 902.54 |
+| Only the sequence numbers are required. | 929.88 | 902.54 | 902.54 |
 | 4 B | 1,194.38 | 1,064.54 | 1,064.58 |
 | 1 KiB | 51,174.50 | 30,899.67 | 30,899.79 |
 | 8 KiB | 402,425.71 | 240,563.92 | 240,563.79 |
 
-8 KiB 从单槽改为双槽后，首轮延迟分别为 403,371 和 403,370 cycles，稳态周期下降 40.2%。四槽的稳态周期与双槽相差不到 1 cycle/item。双缓冲的收益出现在多轮连续工作时。本实验是单 lane 读写、带校验的端到端测量，绝对周期包含软件循环成本。它给出了 warp 并行实现需要超越的基线。
+After changing from a single slot to a dual-slot configuration, the first-round latency decreased by 40.2%. The new values are 403,371 and 403,370 cycles respectively. The steady-state period of the four-slots configuration is less than 1 cycle/item, compared to the two-slots configuration. The benefits of double buffering are evident when multiple rounds of continuous operation are carried out. This experiment involves single-lane read/write operations, along with end-to-end measurements that include verification processes. The absolute cycle time also includes the software-related overheads. It provides a baseline that must be surpassed in order to achieve parallel implementation of the warp mechanism.
 
-## 复现
+## Reproduction
 
-在已按仓库 README 部署固定上游和工具链的 Linux/WSL 环境中，从本实验目录运行。输出路径可自选。
+Run from this experiment directory in a Linux/WSL environment where the fixed upstream and toolchain have been deployed according to the repository's README. The output path can be chosen freely.
 
 ```bash
 bash run.sh l1 /tmp/project20-queue/l1
@@ -48,10 +48,10 @@ bash run.sh bypass /tmp/project20-queue/bypass
 python3 summarize.py /tmp/project20-queue
 ```
 
-也可以直接用 `python3 summarize.py results` 检查归档日志并重建 CSV。两条构建命令使用独立构建目录。带缓存实验保留每个失败案例的错误数和首次错误值。8 KiB 的标量仿真有时触发驱动的 10 秒墙钟进度提示，最终结果以完成记录、设备侧超时标志和主机校验为准。
+It is also possible to directly use `python3 summarize.py results` to check the archived logs and reconstruct the CSV. Two build commands use separate build directories. The cache experiment retains the number of errors and the first error value for each failure case. The 8 KiB scalar simulation sometimes triggers a 10-second progress bar for the driver. The final results are based on the completion records, device-side timeout flags, and host verification.
 
-## 下一步
+## Next step:
 
-该实验已完成，见[双核 warp 搬运结果与复现步骤](WARP_RESULTS.md)。
+The experiment has been completed. Please refer to [Dual-core warp transport results and reproduction steps](WARP_RESULTS.md) for details.
 
-保留 8 KiB、深度 2 和共享 L2，先让一个 warp 的 32 个 lane 分摊 tile。比较相同数据、相同检查强度下的每 tile 周期，并验证 warp 写完后再由 leader 发布 ready、所有 lane 读完后才归还槽。接 GEMM–ReLU 时，双核普通融合作为性能基线，与空间流水线使用相同的缓存配置。
+Reserve 8 KiB, depth 2 And sharing L 2, Let’s start with one “warp” 32 Divide the tiles among the lanes. Compare the processing times for each tile under the same conditions, and ensure that the leader releases the “ready” status only after all tasks have been completed. All lanes must finish reading data before the slot can be returned to the leader. When integrating GEMM-ReLU, the dual-core conventional fusion method is used as the performance baseline. The same cache configuration is applied to both methods, including those using spatial pipelining.

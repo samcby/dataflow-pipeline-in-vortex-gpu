@@ -1,35 +1,35 @@
-# 用原 SimX 设备镜像复测跨核流水线
+# Replaying the cross-core pipeline in RTL with the original SimX device image
 
-这一组专门检验[原 56 FMA 长度扫描](../../../../unified_evaluation/tile_stream/dense/RESULTS.md)中 96 个 tile 附近的性能交叉。核 0 每算完一块 GEMM 都向核 1 发布 ready，核 1 的八个 warp 做 ReLU 和每元素 56 次 FP32 FMA，每块结束后回传 ack。普通融合让两颗核交替负责整个 tile。矩阵大小为 M = 16 × tile 数、N = 128、K = 256，随机种子为 1。64、92、96、128 个 tile 各自独立启动。
+This set of experiments specifically tests the performance near the 96 tiles in [Original 56 FMA Length Scanning](../../../../unified_evaluation/tile_stream/dense/RESULTS.md). Kernel 0 sends a "ready" signal to Kernel 1 after each GEMM operation. Kernel 1's eight warps perform ReLU operations and 56 FP32 FMA operations per element. After each operation, an "ack" is sent back. The standard fusion method allows the two kernels to alternate responsibility for the entire tile. The matrix size is M = 16 × number of tiles, N = 128, K = 256. The random seed is set to 1. 64, 92, 96, and 128 tiles are run independently.
 
-两种后端和全部长度使用原设备镜像 `80fed97a5da60018996715431ce8ed0824c47ba57f2357679a1c8daa898ebc7e`。宿主程序仅增加两个环境变量，将已分配的输出地址和 tile 个数告诉被动 RTL 观察器。双核、每核八个 warp、32 个 lane、DXA、TCU、共享 L2 及旁路私有 D-cache 与原工作点对应。RTL 的标量浮点和张量点积使用 DPI 算术后端，指令发射、同步与访存由 Verilated RTL 执行。
+Two backends and full length use original device images `80fed97a5da60018996715431ce8ed0824c47ba57f2357679a1c8daa898ebc7e` The host program only adds two environment variables, which convey the allocated output address and the number of tiles to the passive RTL observer. The configuration corresponds to dual-core, eight warps per core, 32 lanes, DXA, TCU, shared L2, and a bypass private D-cache, all corresponding to the original working point. The scalar floating-point and tensor dot products in the RTL are performed using DPI arithmetic post-processing. Instruction issue, synchronization, and memory access are executed by the Verilated RTL.
 
-### 96 块时两个后端给出了不同的映射选择
+### The backends favor different mappings at 96 tiles
 
-| 输出 tile 数 | SimX 普通融合 | SimX 跨核 | RTL 普通融合 | RTL 跨核 | RTL 跨核／融合 |
+| Output tiles | SimX fusion | SimX cross-core | RTL fusion | RTL cross-core | RTL cross-core / fusion |
 |---:|---:|---:|---:|---:|---:|
 | 64 | 1,270,000 | 1,279,183 | 1,286,040 | 9,275,402 | 7.21× |
 | 92 | 1,825,839 | 1,829,582 | 1,844,516 | 13,106,941 | 7.11× |
 | 96 | 1,911,586 | 1,905,265 | 1,931,573 | 13,899,960 | 7.20× |
 | 128 | 2,555,415 | 2,531,015 | 2,574,889 | 18,524,524 | 7.19× |
 
-96 块时，同一份镜像在 stock timing SimX 上，跨核流水线领先普通融合 6,321 周期。在同样的输入和放置下，RTL 上普通融合耗时 1,931,573 周期，跨核耗时 13,899,960 周期，是普通融合的 7.20 倍。两种映射都通过 196,608 个元素的 CPU 对照，分别由两核各执行 98,304 个张量微操作，或由生产核独自执行 196,608 个。普通融合在两个后端的总周期只相差 1.05%。
+At 96 blocks, the same image on the stock timing SimX platform shows a cross-core pipeline that leads by 6,321 cycles compared to the conventional fusion. With the same inputs and placement, the conventional fusion on the RTL takes 1,931,573 cycles, while the cross-core fusion takes 13,899,960 cycles, which is 7.20 times longer. Both mappings use a CPU comparison of 196,608 elements. The conventional fusion is executed by 98,304 tensor micro-operations per core, while the cross-core fusion is executed by 196,608 elements alone. The total cycle difference between the two backends is only 1.05%.
 
-RTL 差额 11,968,387 周期中，11,947,970 周期落在 L2 有 bank 正在扫描的窗口，占 99.83%。其余 20,417 周期是两种映射的非扫描周期差额。最后一个输出写请求到设备空闲分别为 1,673 和 14,750 周期，只能解释总差额的一小部分。这里按实际运行状态拆分周期；去除扫描会如何改变其他工作的重叠，需要另行实验。
+In the RTL, there is a difference of 11,968,387 cycles. Of these, 11,947,970 cycles are within the L2 bank scanning window, accounting for 99.83%. The remaining 20,417 cycles represent the difference between the two mappings that are not being scanned. The last output write requests to the device are delayed by 1,673 and 14,750 cycles, respectively, indicating that this only accounts for a small portion of the total difference. The cycles are broken down according to actual operating conditions; it remains to be determined how removing the scanning would affect the overlap of other operations. This requires further experimentation.
 
-从 64 块增加到 128 块，两个独立 RTL 启动的总周期差除以新增的 64 块，普通融合平均每新增一块用 20,138 周期，原逐块协议的跨核流水线用 144,518 周期。两种映射都包含启动与排空。128 块时，跨核依然晚 15,949,635 周期，其中 15,929,821 周期（99.88%）对应 L2 扫描差额。在这四个实测规模内，原启动方式并未使跨核在 RTL 上追平普通融合。[总周期](results/comparison.csv) · [扫描与排空](results/metrics.csv) · [760 条逐块 RTL 记录](results/tile_events.csv)
+Increasing from 64 blocks to 128 blocks, the difference in total cycles between two independent RTL starts divided by the additional 64 blocks. For conventional fusion, the average cycle per additional block is 20,138 cycles, while the cross-core pipeline of the original block-by-block protocol uses 144,518 cycles. Both mappings include startup and emptying phases. At 128 blocks, the cross-core delay is still 15,949,635 cycles, of which 15,929,821 cycles (99.88%) correspond to the L2 scan difference. Within these four measured scales, the original startup method did not result in a cross-core match to conventional fusion in RTL terms. [Total Cycles](results/comparison.csv) · [Scan activity and drain](results/metrics.csv) · [760 Block-by-Block RTL Records](results/tile_events.csv)
 
-### 验证与计时
+### Verification and Timing
 
-原宿主逐元素对照 CPU，检查两个 CTA 的实际核编号与处理的 tile 数。跨核模式检查最后两槽的 GEMM 值及 ready/ack，普通融合检查两个槽都保留初始 NaN 和零标志。每次 RTL 的整行 VERIFY（包含输出 hash）必须与相同规模的 SimX 归档一致。独立重跑 stock timing SimX 会进一步比较 STAGE 和 BALANCE 中的全部计数与周期。[SimX 原始日志](../../../../unified_evaluation/tile_stream/dense/results/)
+The original host compares each element with the CPU, checking the actual core numbers of the two CTA's and the number of tiles processed. In cross-core mode, the GEMM values and ready/ack status of the last two slots are examined. For conventional fusion, both slots retain the initial NaN and zero flags. Each line of VERIFY in the RTL must be consistent with the SimX archive of the same scale. Independent reruns of the stock timing SimX will further compare all counts and cycles in STAGE and BALANCE. [SimX Original Log](../../../../unified_evaluation/tile_stream/dense/results/)
 
-RTL 端到端周期取启动第一拍至设备返回空闲。SimX 沿用历史宿主的 MCYCLE 差值，其中包括收尾与 cache flush。比较各自后端内的跨核／融合耗时比。逐 tile 进度取对应输出范围最后一次 SIMD 输出写请求在 LSU 被接受的边沿，直到最终 idle 的距离单独记录。每个 tile 需要恰好 64 条请求、观察到的 core 与期望映射一致、每个目标 PC 在相同设备反汇编中均为 store。L2 指标对四个 bank 的扫描周期取并集。表中八次 RTL 均使用同一个 O1 构建，其生成的硬件模型和观察器与[八块对拍](../results/o1_controls/README.md)相同。
+The RTL end-to-end cycle starts with the first phase until the device returns to idle state. SimX follows the historical MCYCLE difference, which includes finalization and cache flush. Compare the cross-core/fusion time ratios within each backend. For each tile, record the last SIMD output write request accepted by LSU at the edge of the corresponding output range, until the final idle distance is recorded separately. Each tile requires exactly 64 requests, with the observed cores matching the expected mapping, and each target PC being a store in the same device disassembly. The L2 metrics are the union of the scanning cycles for the four banks. The table uses the same O1 build for all eight RTLs, and the generated hardware model and observers are the same as [Eight pairs of beats](../results/o1_controls/README.md).
 
-### 复现
+### Reproduction
 
-从仓库根目录运行 `python3 experiments/kmu_placement/rtl/long_heavy56/legacy/analyze.py` 可用归档日志重算三张 CSV 表。64 块普通融合另外在原 O0 模型上独立完整执行。两次运行的开始、空闲、扫描、全部 64 块的首末写请求和宿主结果完全一致。[O0 日志](results/n64_s1_fused_rtl.log) · [O1 日志](results/rtl/n64_s1_fused_rtl.log)
+Run `python3 experiments/kmu_placement/rtl/long_heavy56/legacy/analyze.py` from the root directory of the repository. The available archived logs can be used to recalculate three CSV tables. The 64 blocks of conventional fusion were independently and completely executed on the original O0 model. The start, idle, scan, and write requests for all 64 blocks in both runs are completely consistent with the host results. [O0 Log](results/n64_s1_fused_rtl.log) · [O1 Log](results/rtl/n64_s1_fused_rtl.log)
 
-要从头仿真，先准备[原始 56 FMA SimX 构建](../../../../unified_evaluation/tile_stream/dense/RESULTS.md)与[双核 RTL 构建](../../SYSTEM.md)，在 Linux shell 中选择一个新的输出目录。宿主与原镜像分目录放置，生成后会核对设备二进制 SHA-256 与宿主构建配置。
+To simulate from scratch, first prepare the [Original 56 FMA SimX Construction](../../../../unified_evaluation/tile_stream/dense/RESULTS.md) and [Dual-core RTL construction](../../SYSTEM.md). In the Linux shell, select a new output directory. Place the host and original image in separate directories. After generation, verify the device binary SHA-256 and the host build configuration.
 
 ```bash
 p=experiments/kmu_placement/rtl/long_heavy56
@@ -41,4 +41,4 @@ python3 "$p/legacy/run.py" --out "$out/rtl" --tiles 64 92 96 128 --jobs 4
 python3 "$p/legacy/analyze.py" --out "$out"
 ```
 
-脚本接受独立输出目录。对于已有同一配置构建，`build_host.sh "$out"` 将反汇编写到该目录，SimX 和分析脚本使用 `--out "$out"`，RTL 运行脚本使用 `--out "$out/rtl"`。每个 RTL 子进程的默认墙钟上限为 86,400 秒；`--jobs 1` 可串行运行。`results/comparison.csv` 按长度汇总，`metrics.csv` 记录扫描、输出进度和排空，`tile_events.csv` 保留每个 tile 的区间。
+The script accepts output files from an independent directory. For projects that already have the same configuration built, `build_host.sh "$out"` will be used to write the reverse engineering files to that directory. SimX and analysis scripts use `--out "$out"`, while RTL-based scripts use `--out "$out/rtl"`. The default timeout for each RTL child process is 86,400 seconds. `--jobs 1` can run in serial mode. `results/comparison.csv`: Summarized by length. `metrics.csv`: Records scanning and output progress, as well as the process of emptying space. `tile_events.csv`: Reserved for storing information related to each tile.

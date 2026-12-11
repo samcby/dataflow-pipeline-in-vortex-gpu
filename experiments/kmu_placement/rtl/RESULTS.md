@@ -14,7 +14,7 @@ The RTL adds a one-launch placement register for a grid of two independent CTAs.
 | One core, 16 hardware warps, DXA and WGMMA | Ordinary fusion with one tile, then the load/GEMM/ReLU pipeline with one and two tiles. K=16, output tiles of 64 × 32. | Each output equals the CPU reference. A one-slot queue must hand off the first tile, release the slot, accept the second tile and drain. SimX and RTL use the same device image. |
 | Two cores, L2 and a placement register | Read the core ID in each CTA. Run separate producer and consumer CTAs on four tiles using a two-slot L2 queue. | Observe core IDs for both explicit assignments. Check intermediate slots, queue flags and all 8,192 final values against the reference. |
 
-The [single-core report](../../persistent_pipeline/RESULTS.md#7-rtl-小规模检查) contains the per-case comparisons. The two-core [system driver](system.sh) and [verifier](verify_system.py) record the observed mapping and per-core counters. Cycles reported by the RTL scheduler count time when that core is busy. Each core can have a different count.
+The  [single-core report](../../persistent_pipeline/RESULTS.md#7-rtl-small-scale-inspection)  contains the per-case comparisons. The two-core  [system driver](system.sh)  and  [verifier](verify_system.py)  record the observed mapping and per-core counters. Cycles reported by the RTL scheduler count time when that core is busy. Each core can have a different count.
 
 ## Single-core results
 
@@ -40,7 +40,7 @@ At M=64, N=128 and K=16, each run produced four tiles. Ordinary fusion assigned 
 
 The explicit assignments exchanged which core issued all 512 tensor operations. RTL also completed the default mapping before explicit assignment and an unpinned launch immediately after the reversed assignment. On this short stream the split mapping occupied both cores for substantially longer than ordinary fusion. Measuring an end-to-end speedup requires a common launch-to-completion counter. This test records each core's busy cycles.
 
-A separate queue-only test used two slots for four rounds and checked reuse on both cores. From the first completed receive to the fourth, the consuming core recorded 48,100 RTL cycles for an empty payload and 48,825 for 37 words per round. SimX recorded 5,452 and 6,490 cycles. The large gap already appears without GEMM or a payload. The original 32-round RTL controls reached their 240-second host time limit before returning counters. [Queue control measurements and scope](results/queue_control/README.md)
+A separate queue-only test used two slots for four rounds and checked reuse on both cores. From the first completed receive to the fourth, the consumer core recorded 48,100 RTL cycles for an empty payload and 48,825 for 37 words per round. SimX recorded 5,452 and 6,490 cycles. The large gap already appears without GEMM or a payload. The original 32-round RTL controls reached their 240-second host time limit before returning counters. [Queue control measurements and scope](results/queue_control/README.md)
 
 The [per-round trace and fence measurements](queue_trace/README.md) align the core requests, L2 atomic updates and successful polls to the same four-round empty-payload run.
 

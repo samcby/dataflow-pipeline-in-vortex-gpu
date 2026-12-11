@@ -25,7 +25,7 @@ def local(path):
 
 
 def label(mode, aw):
-    return {2: '普通融合', 3: '两阶段'}.get(mode, f'三阶段 A{aw}/U4')
+    return {2: 'Conventional fusion', 3: 'Two-stage'}.get(mode, f'Three-stage A{aw}/U4')
 
 
 def table(headers, rows):
@@ -171,90 +171,90 @@ def main():
 
 
 def write_report(summary,matrix_rows,best_rows,best_validation,repeat_rows,peaks,work_rows):
-    report=f'''# Project 20：多个 persistent CTA 的工作分配实验
+    report=f'''# Distributing work across persistent CTAs
 
-本批 {summary['successful_simx_executions']} 次 timing SimX 运行全部通过数值检查。复用上一轮相同源码和 device binary，只改变总矩阵、K、CTA 数与 8/16 hardware warp 配置。三阶段的收益取决于阶段 warp 分配和 CTA 数的共同选择；本批出现优于两阶段的实测点，也保留了明显退化的配置。
+All {summary['successful_simx_executions']} timing SimX runs passed numerical checks. The source and device binary match the preceding study. The sweep varies the matrix dimensions, K, CTA count and 8/16 hardware warp slots. The three-stage result depends jointly on role allocation and CTA count. Some configurations beat two stages, while others were substantially slower.
 
-## 1. 实验问题与控制条件
+## 1. Experimental Problem and Control Conditions
 
-主矩阵固定 M=256、N=128，共 16 个 64×32 输出 tile。K=64/256，CTA 数 g=1/2/4/8，每 CTA 分别连续处理 16/8/4/2 个输出 tile。CTA i 处理 i、i+g、i+2g 等 tile，因此不会把流水线缩成每 CTA 只有一个输出。
+The main matrix is fixed at M=256 and N=128, resulting in 16 64×32 output tiles. K=64/256, and the number of CTA's is g=1/2/4/8. Each CTA processes 16/8/4/2 consecutive output tiles respectively. CTA i processes tiles i, i+g, i+2g, etc., so the pipeline is not reduced to having only one output per CTA.
 
-- Vortex v3.0 固定提交 `7fe19369587c087f902c3e2bc2add612aa910a95`，工具链 v3.0.1。
-- 1 核、32 lanes、issue width=4、4 TCU blocks、ALU/LSU/FPU 各 1 block、64 KiB LMEM；LSU pending=16、AMO RS=8、L2/L3 关闭。8/16 两套完整有效配置只有 NUM_WARPS 不同。
-- 原样复用 `tests/regression/activation_balance`，没有修改应用、RTL 或 SimX 源码。全部运行的源码和 device binary SHA256 与上一轮一致：`{summary['binary_sha256']}`。
-- 普通融合使用 4 warp、6 KiB SMEM；两阶段使用 4 compute + 1 loader、6 KiB；三阶段 A1/U4 使用 4 compute + 1 loader + 1 activation，A2/U4 使用 2 activation，总计 6/7 warp、14 KiB。A/B 深度=2、C 深度=1。
-- 普通融合保留跨输出 tile 的预取。两阶段的 ReLU 留在 compute accumulator 内，三阶段经共享内存 C 队列交接。同步包含原有 BAR 的 LSU drain 及尾部排空。
+- Vortex v3.0 fixed submission, `7fe19369587c087f902c3e2bc2add612aa910a95`, toolchain v3.0.1.
+- 1 core, 32 lanes, issue width=4, 4 TCU blocks, 1 block each for ALU/LSU/FPU, 64 KiB LMEM; LSU pending=16, AMO RS=8, L2/L3 disabled. There are 8/16 complete and valid configurations, with only a difference in NUM_WARPS.
+- The unchanged `tests/regression/activation_balance` application uses the same application, RTL and SimX source as the previous study. All runs match the prior source hashes and device binary SHA256: `{summary['binary_sha256']}`.
+- The conventional fusion uses 4 warps, 6 KiB of SMEM; the two-stage approach uses 4 compute + 1 loader, 6 KiB. The three-stage A1/U4 approach uses 4 compute + 1 loader + 1 activation, while A2/U4 uses 2 activations. In total, this approach uses 6/7 warps, 14 KiB. The depth of A/B is 2, and the depth of C is 1.
+- The conventional fusion retains prefetching across output tiles. The two-stage ReLU is kept within the compute accumulator, while the three-stage version is transferred via the shared memory C queue. Synchronization includes the original BAR in the LSU drain and the tail emptying.
 
-改变 g 同时改变 CTA 管理次数、每 CTA 流水线长度、tile 遍历顺序、缓存复用和驻留竞争。这是实际调度方案的整体对照，不能把全部周期变化单独归因于 occupancy。增加 hardware warp 也有上下文与调度状态容量成本，本实验没有做等面积比较。
+Changing g also affects the number of CTA management operations, the length of the pipeline per CTA, the order of tile traversal, cache reuse, and residency competition. This is an overall comparison of the actual scheduling schemes, and it is not possible to attribute all cycle changes solely to occupancy. Increasing the hardware warp also has context and scheduling state capacity costs; therefore, no area-equivalent comparison was performed in this experiment.
 
-## 2. 正确性与进展
+## 2. Accuracy and Progress
 
-全部用例检查精确 CPU reference、正/负/零输入覆盖、NaN sentinel 和最终输出 hash。相同矩阵/seed 下，各执行方式、CTA 数及硬件 warp 配置的 hash 一致。
+All usage cases check the precise CPU reference, coverage of positive/negative/zero inputs, NaN sentinels, and the final output hash. Under the same matrix/seed, the hashes of each execution method, CTA count, and hardware warp configuration are consistent.
 
-另测 9 个输出 tile 分给 4 个 CTA（3/2/2/2），以及 15 个 tile 分给 8 个 CTA（2/2/2/2/2/2/2/1），覆盖不均匀分配、奇数队列代数和最后一个 CTA 只有一个输出的排空情况。矩阵维度仍与 tile 对齐，没有测试部分边界 tile。
+Additionally, 9 output tiles were allocated to 4 CTA's (3/2/2/2), and 15 tiles were allocated to 8 CTA's (2/2/2/2/2/2/2/1). This resulted in an uneven distribution of tiles, odd number of queue algebras, and the situation where the last CTA had only one output. The matrix dimensions remained aligned with the tiles, and there were no test parts with boundary tiles.
 
-主扫描 64 例；多 CTA smoke 4 例；不均匀分配/seed 验证 24 例；关键重复 32 例；扫描最佳 CTA 数的第二 seed 复核 16 例；debug trace 8 例。相同配置的正式重复和 debug 周期/指令/全局请求数均一致。
+Main scanning: 64 cases; multiple CTA smoke: 4 cases; uneven allocation/seed verification: 24 cases; critical repetition: 32 cases; second seed review for the optimal number of CTA cases: 16 cases; debug trace: 8 cases. The formal repetitions and debug cycles/instructions/global requests for the same configuration are all consistent.
 
-## 3. 固定总工作量的完整扫描
+## 3. Complete scans with a fixed total workload
 
-周期越低越好。A1/A2 均为循环展开四组的三阶段。
+The lower the cycle, the better. Both A1/A2 involve four sets of loop unrolling and three stages.
 
-{table(['hardware warps','K','CTA 数 g','每 CTA tiles','普通融合','两阶段','三阶段 A1/U4','三阶段 A2/U4'],matrix_rows)}
+{table(['hardware warps','K','CTA number: g','Every CTA tile','Conventional fusion','Two-stage','Three-stage A1/U4','Three-stage A2/U4'],matrix_rows)}
 
-## 4. 给每种方法选择扫描范围内的最佳 CTA 数
+## 4. Select the optimal number of CTA within the scanning range for each method
 
-以下各方法分别从 g=1/2/4/8 选择最小周期；括号给出对应 g。最后两列选择 A1/A2 中更快的三阶段，分别与最佳普通融合、最佳两阶段比较。负值表示三阶段周期更少。
+The following methods each select the minimum period based on g=1/2/4/8; The parentheses indicate the corresponding values of g. In the last two columns, choose the “3-stage” option from A1/A2. This corresponds to the best results obtained through single-stage fusion and two-stage fusion methods. Negative values indicate a shorter three-phase cycle.
 
-{table(['hardware warps','K','最佳普通融合','最佳两阶段','最佳 A1/U4','最佳 A2/U4','最佳三阶段 vs 普通','最佳三阶段 vs 两阶段'],best_rows)}
+{table(['hardware warps','K','Best conventional fusion','Best Two-Stage','Best A1/U4','Best A2/U4','Best Three-Stage vs. Ordinary','Best Three-Stage vs Two-Stage'],best_rows)}
 
-主要观察：
+Main Observations:
 
-- 8-warp、K=64：最佳三阶段为 A2/U4、g=1，80,797 cycles；最佳普通融合为 g=4、85,148。当前三阶段可以获得小幅实际收益，但增加到更多 CTA 会明显退化。
-- 16-warp、K=64：最佳三阶段切换为 A1/U4、g=2，80,423 cycles，比最佳两阶段 83,192 少约 3.33%，比最佳普通融合 85,132 少约 5.53%。当前单 CTA 的最佳 activation 分配并非多 CTA 下始终最佳。
-- 8-warp、K=256：最佳普通融合 242,342 cycles，仍快于最佳三阶段 267,631。单看 g=1 时普通融合的 381,134，会夸大流水化的相对优势；需要允许普通融合也选择合适的 CTA 数。
-- 16-warp、K=256：最佳三阶段 236,663，与最佳两阶段 237,088 仅相差约 0.18%，应视为本批中很接近的结果，不作稳定显著优势的泛化结论。
+- 8-warp, K=64: The optimal three-stage configuration is A2/U4, g=1, with 80,797 cycles; the optimal conventional fusion is g=4, with 85,148 cycles. The current three-stage configuration can achieve a slight practical gain, but increasing the number of CTA will lead to a significant degradation.
+- 16-warp, K=64: The optimal three-stage switch is A1/U4, g=2, with 80,423 cycles. This is approximately 3.33% less than the optimal two-stage approach (83,192 cycles), and 5.53% less than the optimal single fusion approach (85,132 cycles). The optimal activation distribution for a single CTA is not always the best for multiple CTAs.
+- 8-warp, K=256: Best conventional fusion, 242,342 cycles, still faster than the best three-stage method with 267,631 cycles. Just looking at the 381,134 cycles for conventional fusion at g=1 would exaggerate the relative advantage of parallelization; it is necessary to allow conventional fusion to also choose an appropriate CTA number.
+- 16-warp, K=256: Best three-phase result is 236,663, which is only about 0.18% different from the best two-phase result of 237,088. This should be considered a very close result within this batch, and no generalized conclusion on a significant stability advantage should be drawn.
 
-这些最小值仅是本次扫描范围内的最佳点，不能当作全局最优调度策略。与上一轮 5 个输出 tile 相比，本批 M/N、footprint 与 tile 序列长度也变了，不能把新收益单独解释为“序列更长”。
+These minimum values are merely the best points within the current scan range, and cannot be considered as the global optimal scheduling strategy. Compared to the previous round of 5 output tiles, the length of this batch's M/N, footprint, and tile sequence has also changed. The new gains cannot be simply interpreted as "the sequence is longer".
 
-## 5. 第二个 seed 复核最佳点
+## 5. The second seed reviews the optimal points
 
-根据 seed=1 的完整矩阵选出每种方法的最佳 g，再用 seed=2026 复核，不重新为第二个 seed 挑选 g。
+Select the best g for each method based on the complete matrix with seed=1. Then, recheck with seed=2026, without having to select g again for the second seed.
 
-{table(['hardware warps','K','方法','选择的 g','seed1 cycles','seed2026 cycles'],best_validation)}
+{table(['hardware warps','K','Method','The selected g','seed1 cycles','seed2026 cycles'],best_validation)}
 
-## 6. 实际 CTA 驻留和工作量
+## 6. Actual CTA residency and workload
 
-使用既有 dispatch 与 tmask=0 退出事件重建逻辑 CTA 生命周期，按 blockIdx 识别逻辑 CTA，允许硬件 slot ID 被后续 CTA 复用。每次分配/退出均配对、所有 rank 均出现，最后没有残留 warp。
+Use the existing dispatch and tmask=0 exit events to reconstruct the logic CTA lifecycle. Identify the logic CTA by blockIdx. Allow the hardware slot ID to be reused by subsequent CTA's. Each allocation/exit is paired, appears in all ranks, and leaves no remaining warps.
 
-{table(['hardware warps','g','方法','峰值 live warp','峰值已开始未结束 CTA','峰值全部 warp 同时存活 CTA'],peaks)}
+{table(['hardware warps','g','Method','Peak Live Warp','Peak has started but not yet ended CTA','Peak values survive simultaneously across all warps in CTA'],peaks)}
 
-dispatcher 逐 warp 分配，因此可以同时存在只入驻部分 warp 的 CTA。上表各峰值可能发生于不同时刻，不能当作时间平均 occupancy。dispatch 日志没有精确 tick，CSV 中 preceding_trace_cycle 仅用于相邻 trace 定位。
+The dispatcher allocates tasks per warp, so it is possible for some CTA to occupy only a portion of warps. The peak values in the table may occur at different times, and should not be considered as a time-average occupancy. The dispatch logs do not have precise timestamps, and the preceding_trace_cycle in the CSV file is used only for locating adjacent traces.
 
-在 16-warp、g=2 下，A1 与 A2 都有两个 CTA 的全部 warp 同时存活，分别使用 12/14 个 warp。A1 的较低周期不能仅靠“完整驻留 CTA 更多”解释；不同阶段的调度、发射与访存竞争仍需进一步区分。
+At 16-warp and g=2, both A1 and A2 have two CTA's with their full warp remaining, using 12/14 warps each. The lower cycles of A1 cannot be explained solely by "more complete CTA's remaining"; scheduling, launching, and memory access competition at different stages still need further differentiation.
 
-按物理 warp 当前所属的逻辑 CTA/rank 收集 WGMMA 与 FMIN_MAX，检查每个 CTA 的 tile 数、K 次数和所有参与者。以下全部是 M=256、N=128、K=64，因此工作量应相同。
+Collect the WGMMA and FMIN_MAX based on the physical warp and the current logical CTA/rank. Check the number of tiles, the number of K iterations, and all participants for each CTA. All values are for M=256, N=128, K=64, so the workload should be the same for all cases.
 
-{table(['hardware warps','g','方法','DXA transfers','WGMMA events','ReLU events','下一输出计算窗口内 activation events','按 CTA 累计同 tick 交集'],work_rows)}
+{table(['hardware warps','g','Method','DXA transfers','WGMMA events','ReLU events','Next activation events within the calculation window','Counting the intersection over the same tick according to CTA'],work_rows)}
 
-三阶段所有输出的 activation 均在该输出完整 K 归约后开始；普通融合/两阶段检查每个计算 warp 完成自己的 K 后才处理其输出行。跨输出重叠仅在同一逻辑 CTA 内配对，避免把两个 CTA 的独立执行误判成该 CTA 的流水重叠。
+The activation of all outputs in the three-stage process begins only after the complete K-reduction of that output has been performed. In the conventional fusion/two-stage check, each computational warp processes its output row only after completing its own K-reduction. Output overlap occurs only within the same logical CTA, to avoid mistaking the independent execution of two CTA's for overlapping execution within that CTA.
 
-事件窗口与同 tick 交集是重叠证据，不是利用率或纯 FPU 延迟。全局内存请求计数包含数据、指令与栈，不能直接解释为 tensor 字节、带宽或能耗。尚未单独量化共享内存、LSU drain、缓存与调度的各项贡献。
+The intersection of the event window and the same tick represents overlapping evidence, not utilization rate or pure FPU latency. The global memory request count includes data, instructions, and the stack, and cannot be directly interpreted as tensor bytes, bandwidth, or energy consumption. The contributions of shared memory, LSU drain, cache, and scheduling have not yet been quantified separately.
 
-## 7. 重复运行
+## 7. Repeated execution
 
-主矩阵、两次额外重复以及对应 debug 运行的周期范围如下；第二个 seed 在上节单独列出。
+The cycle range for the main matrix, two additional repetitions, and the corresponding debug runs is as follows; the second seed is listed separately in the previous section.
 
-{table(['hardware warps','g','方法','相同输入观测次数','min cycles','max cycles'],repeat_rows)}
+{table(['hardware warps','g','Method','Same Input Observation Counts','min cycles','max cycles'],repeat_rows)}
 
-## 8. 当前结论与下一步边界
+## 8. Current Conclusions and Next Steps
 
-核内多 CTA 和不均匀 persistent tile 分配在本批测试中均正确完成。三阶段在一些配置中已经超过两阶段强基线，但收益有条件：阶段分配、CTA 数和硬件 warp 预算必须一起考虑。当前证据不支持固定采用更多 activation warp 或更多 CTA。
+The allocation of multiple CTAs within the kernel and uneven persistent tiles was successfully completed in this batch of tests. The three-stage approach has already surpassed the two-stage strong baseline in some configurations, but the benefits are conditional: stage allocation, the number of CTAs, and the hardware warp budget must be considered together. Current evidence does not support the use of more activation warps or more CTAs in a fixed manner.
 
-下一批可先形成小型选择表：根据 K、总 tile 数与 hardware warp 容量选择普通融合/两阶段/三阶段及 g，再用未参与选择的新形状检查泛化。若转向跨核队列，应单独验证原子队列的内存可见性、进展与 KMU placement，不由本批核内成功推断跨核正确。
+The next batch can first form a small selection list: choose the conventional fusion/two-stage/three-stage method and g based on K, the total number of tiles, and the hardware warp capacity. Then, use the new shape that was not selected to check generalization. If switching to cross-core queues, the memory visibility, progress, and KMU placement of the atomic queues should be verified separately. Cross-core correctness cannot be inferred from the success within this batch of cores.
 
-本轮没有实现自动编译器/RFQ，没有重跑此前超时的 RTL build，也没有新增 RTL/XRT、FPGA 或 PPA 结论。
+This round did not implement an automatic compiler/RFQ, did not re-run the previously timed-out RTL build, and did not result in any new RTL/XRT, FPGA, or PPA conclusions.
 
-## 9. 复现与文件
+## 9. Reproduction and Documentation
 
 ```bash
 python3 'experiments/multi_cta/run_multi.py' --phase smoke --warps 8
@@ -268,7 +268,7 @@ python3 'experiments/multi_cta/run_multi.py' --phase besttrace --warps 16
 python3 'experiments/multi_cta/analyze_multi.py'
 ```
 
-finish 顺序执行 validation、repeat、trace；best 依赖对应配置的完整 matrix。`measurements.csv` 保存全部逐例数据，`analysis.json` 保存汇总与日志来源，`*_residency.csv`/`*_activity.csv` 保存逐事件记录。源码、device binary/dump、完整配置和压缩 trace 均在各批日志中保留。
+The execution order is as follows: first, validation; then, repeat; finally, trace. The “best” value depends on the complete configuration matrix. `measurements.csv`: Stores all individual data records. `analysis.json`: Stores summaries and information regarding the sources of the data. `*_residency.csv`/`*_activity.csv`: Stores detailed records of each individual event. The source code, device binary/dump files, complete configuration files, and compressed trace data are all retained in each batch of logs.
 '''
     (HERE/'RESULTS.md').write_text(report,encoding='utf-8')
 

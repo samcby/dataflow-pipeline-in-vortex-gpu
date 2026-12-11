@@ -29,7 +29,7 @@ def table(headers, rows):
 
 def rtl_evidence(run, reference):
     if not run:
-        return [], '尚无 RTL 批次记录。'
+        return [], 'No RTL batch records available.'
     status = run['status']
     steps = {s['name']: s for s in run['steps']}
     completed = {c['name']: c for c in run['cases']}
@@ -72,48 +72,48 @@ def rtl_evidence(run, reference):
                 not re.fullmatch(r'[0-9a-f]{64}', run.get('kernel_sha256', ''))
                 or verified_pairs != len(pairs) or run.get('case_errors')):
             raise ValueError('Completed paired RTL batch lacks a kernel hash or matching outputs')
-    note = [f'已验证 {verified_pairs}/3 组同输入 SimX/RTL 输出哈希，且两端报告的 CPU 参考样本分布一致。']
+    note = [f'Output hashes matched for {verified_pairs}/3 paired SimX/RTL inputs, and both backends reported the same CPU-reference sample distribution.']
     if run.get('kernel_sha256'):
-        note.append(f"该批共用的 kernel 镜像 SHA-256 为 `{run['kernel_sha256']}`。")
+        note.append(f"All runs in this batch used kernel image SHA-256 `{run['kernel_sha256']}`.")
     if status == 'running':
-        note.append('批次正在运行，表中只计入已保存的验证结果。')
+        note.append('The batch is running, and only the saved verification results are counted in the table.')
     if status == 'failed':
         for step in (s for s in steps.values() if s['exit_code'] != 0):
             name, code = step['name'], step['exit_code']
             if name.startswith('build_') or name in ('configure', 'software'):
-                phase = '构建'
+                phase = 'Build'
             elif name.endswith(('_rtlsim', '_simx')):
-                phase = 'kernel 测试'
+                phase = 'Kernel Testing'
             else:
                 # Older blackbox runs built the RTL runtime inside the test step.
-                phase = '组合构建/运行'
+                phase = 'Build/Run Combination'
                 try:
                     text = local(step['log']).read_text(errors='replace')
                     last_command = re.findall(r'^Running: (.*)$', text, re.MULTILINE)
                     if last_command and 'runtime-rtlsim' in last_command[-1]:
-                        phase = 'RTL runtime 构建'
+                        phase = 'RTL runtime construction'
                 except FileNotFoundError:
                     pass
-            note.append(f"{phase}步骤 `{name}` {'超时' if code == 124 else '失败'}（exit={code}）。")
+            note.append(f"{phase} step `{name}` {'timed out' if code == 124 else 'failed'} (exit={code}).")
         for name, message in run.get('case_errors', {}).items():
-            note.append(f"`{name}`：{message.splitlines()[0]}。")
+            note.append(f"`{name}`:{message.splitlines()[0]}.")
         if run.get('error') and not run.get('case_errors') and all(s['exit_code'] == 0 for s in steps.values()):
-            note.append('批次错误：' + run['error'].splitlines()[0] + '。')
+            note.append('Batch Error:' + run['error'].splitlines()[0] + '.')
     return pairs, ' '.join(note)
 
 
 def rtl_table(pairs):
     rows = []
     for pair in pairs:
-        row = [pair['tiles'], pair['k'], '普通融合' if pair['mode'] == 2 else '三阶段']
+        row = [pair['tiles'], pair['k'], 'Conventional fusion' if pair['mode'] == 2 else 'Three-stage']
         for backend in ('simx', 'rtlsim'):
             item = pair[backend] or {}
             row += [item.get('chain', {}).get('cycles', '—'), item.get('output_hash', '—'),
-                    ('通过' if pair[backend + '_valid'] else '未通过') if pair[backend] else '无结果']
-        row.append({True: '一致', False: '不一致', None: '待验证'}[pair['match']])
+                    ('Through' if pair[backend + '_valid'] else 'Not passed') if pair[backend] else 'No results found.']
+        row.append({True: 'Match', False: 'Mismatch', None: 'Pending'}[pair['match']])
         rows.append(row)
-    return table(['输出 tile 数', 'K', '方法', 'SimX 周期', 'SimX 输出 hash', 'SimX 检查',
-                  'RTL 周期', 'RTL 输出 hash', 'RTL 检查', '两端输出'], rows) if rows else ''
+    return table(['Number of output tiles', 'K', 'Method', 'SimX Cycle', 'SimX Output Hash', 'SimX Inspection',
+                  'RTL Cycle', 'RTL Output Hash', 'RTL Inspection', 'Both ends of the output'], rows) if rows else ''
 
 
 def parse_activity(case):
@@ -258,87 +258,87 @@ def main():
                                 + [c['chain'][x] for x in ('cycles', 'instructions', 'reads', 'writes')]
                                 + [c['smem'], c['output_hash']])
 
-    report = f'''# Project 20：连续输出 tile 的核内三阶段原型
+    report = f'''# A three-stage intra-core pipeline for consecutive output tiles
 
-## 结果概览
+## Results at a glance
 
-已实现同一 CTA 连续处理输出 tile 的普通融合、两阶段和三阶段 kernel。最终 {summary['simx_successful_executions']} 次 SimX 运行通过正负混合输入的精确数值检查。三阶段的共享内存输出队列支持 1/2 个槽位及尾部排空，并有计算 tile j+1 与 activation tile j 实际重叠的 trace 证据。
+The conventional fusion, two-stage and three-stage kernels each use one CTA to process consecutive output tiles. All {summary['simx_successful_executions']} SimX runs passed exact numerical checks on mixed-sign inputs. The three-stage shared-memory output queue supports one or two slots and a final drain. Traces show compute on tile j+1 overlapping activation on tile j.
 
-当前三阶段明显慢于两阶段和普通融合。主要观察是单个 activation warp 的处理跨度很长，增加输出队列深度只带来很小变化。现阶段完成的是功能与数据流验证，未获得三阶段加速结论。
+The current three-stage process is significantly slower compared to the two-stage or conventional integration methods. The main observation is that the processing time for individual activations is quite long. Increasing the depth of the output queue only results in minor improvements. At this stage, only functional and data flow verifications have been completed. No conclusion regarding the three-stage acceleration process has been reached yet.
 
-## 1. 平台和公平对照
+## 1. Platform and Fair Comparison
 
-- 固定 Vortex v3.0 commit `{reference['source_commit']}`，工具链 v3.0.1。
-- 主实验为 1 核、16 hardware warp、32 lanes/warp、issue width=4、4 TCU blocks，64 KiB LMEM；ALU/LSU/FPU 各 1 block，LSU pending=16，AMO RS=8，L2/L3 关闭。
-- 新应用为 `tests/regression/persistent_pipeline`，旧应用和旧基线保留。没有修改 RTL/SimX 源码。
-- 三个版本都连续处理多个完整输出 tile，每 CTA 只启动一次。普通融合 4 warp，独立 loader 两阶段 5 warp，独立 loader/compute/activation 三阶段 6 warp。
-- 普通融合对照也支持跨输出 tile 的 A/B 预取。首版只在每个输出 tile 内预取，后续加强并重跑所有正式对照，避免将预取策略差异误当成专用 warp 的全部收益；首版日志留存但不混入下表。
-- 每个输出 tile 为 64×32，K 必须完整归约后才能进入 ReLU。主矩阵为 M=64、N=32×输出 tile 数。
-- A/B 双缓冲占 6 KiB。三阶段 C 队列分别占 8/16 KiB，因此每 CTA 共享内存为 14/22 KiB。普通融合和两阶段为 6 KiB。
+- Vortex v3.0 commit `{reference['source_commit']}`, toolchain v3.0.1.
+- The main experiment consists of 1 core, 16 hardware warps, 32 lanes/warp, issue width=4, 4 TCU blocks, and 64 KiB of LMEM. There is 1 block each for the ALU/LSU/FPU, with LSU pending=16, AMO RS=8, and L2/L3 disabled.
+- The new application is for `tests/regression/persistent_pipeline`. The old application and the old baseline are retained. The RTL/SimX source code has not been modified.
+- All three versions process multiple complete output tiles in sequence, with each CTA being activated only once. Conventional fusion uses 4 warps; the independent loader with two stages uses 5 warps; the independent loader/compute/activation three-stage approach uses 6 warps.
+- The standard fusion mechanism also supports A/B prefetching across output tiles. In the initial version, prefetching was only performed within each output tile. Later improvements involved rerunning all official comparisons to avoid mistaking differences in prefetching strategies for the full benefits of dedicated warps. The initial logs are retained but not mixed into the following table.
+- Each output tile is 64×32. K must be fully reduced before it can enter the ReLU function. The main matrix is M=64, N=32×number of output tiles.
+- The A/B dual-buffer occupies 6 KiB. The three-stage C queue occupies 8/16 KiB respectively, so the shared memory per CTA is 14/22 KiB. For conventional fusion and two-stage methods, it is 6 KiB.
 
-## 2. 队列协议
+## 2. Queue Protocol
 
-输入队列使用 barrier 槽 0/1 表示 ready、2/3 表示 free，由 1 loader + 4 compute warp 参与。输入序号在输出 tile 边界也连续，支持跨输出预取。
+The input queue uses barrier slots 0/1 to indicate readiness, and 2/3 to indicate availability. It is handled by 1 loader + 4 compute warps. The input sequence is also continuous at the output tile boundaries, supporting cross-output prefetching.
 
-输出队列使用槽 4/5 表示 ready、6/7 表示 free，由 4 compute + 1 activation warp 参与。compute 将完整 accumulator 存入共享内存后 arrive ready，activation 等待后读数据、执行 ReLU、写最终输出，再 arrive free。compute 可以在 activation 处理旧结果时先计算下一输出 tile，但覆盖 C 槽位前必须等待 free。
+The output queue uses slots 4/5 to indicate "ready" and 6/7 to indicate "free". It is processed by 4 compute + 1 activation warps. The compute phase involves storing the complete accumulator in shared memory before becoming "ready". The activation phase waits to read data, execute ReLU, write the final output, and then becomes "free" again. The compute phase can calculate the next output tile while processing old results during the activation phase, but must wait until the C slot is freed before overwriting it.
 
-BAR/arrive 的现有实现等待 LSU 排空；SimX 位于 `sfu_unit.cpp`，RTL 位于 `VX_core.sv`/`VX_wctl_unit.sv`。原型沿用此语义，没有增加理想化零开销通信。输入和输出队列在 CTA 退出前分别完成尾部 free 握手。
+The existing implementation of BAR/arrive is waiting for the LSU to empty; SimX is located at `sfu_unit.cpp`, and RTL is located at `VX_core.sv`/`VX_wctl_unit.sv`. The prototype follows this semantics, without adding idealized zero-cost communications. The input and output queues complete the tail free handshake before exiting the CTA.
 
-## 3. 正确性与范围
+## 3. Accuracy and Scope
 
-主实验覆盖输出 tile 数 1/2/5、K=16/64、三种方法，共 18 例。随后追加 C depth=2、第二个 seed、8-warp 对照、debug trace 和关键用例重复运行。
+The main experiment covered the output tile count of 1/2/5, K=16/64, and three methods, totaling 18 cases. Subsequently, additional runs were performed with C depth=2, a second seed, an 8-warp comparison, debug traces, and key case repetitions.
 
-CPU reference 沿用精确 dyadic 输入：A/B 为 `[-16,16]/16`，包含零行与零列。K 范围内 FP16 输入、FP32 点积均可精确表示。所有方法与队列深度的输出 hash 在相同输入下相同；未写回的 NaN sentinel 会触发失败。
+CPU reference follows the precise dyadic input format: A/B is represented as `[-16,16]/16`, consisting of zero rows and zero columns. Both FP16 inputs and FP32 dot products within the range of K can be accurately represented. All methods and queue-depth output hashes are identical for the same input; failure occurs if no NaN sentinels are written back.
 
-全部正式用例只有一个 persistent CTA。尚未验证多个 persistent CTA 之间的交错，也未实现跨核通信。
+There is only one permanent call-to-action button for all of the formal examples. The interleaving between multiple persistent CTAs has not been verified yet, and cross-core communication has not been implemented yet.
 
-## 4. 周期结果
+## 4. Cycle Results
 
-主实验为 16 hardware warp、C depth=1、seed=1。周期越低越好。
+The main experiment uses a 16 hardware warps, C depth=1, and seed=1. The lower the cycle, the better.
 
-{table(['输出 tile 数', 'K', '普通融合', '两阶段', '三阶段', '三阶段 vs 两阶段'], matrix_rows)}
+{table(['Number of output tiles', 'K', 'Conventional fusion', 'Two-stage', 'Three-stage', 'Three-stage vs Two-stage'], matrix_rows)}
 
-不能将绝对周期直接与前几轮不同 binary/调度方式的应用比较。这里主要比较同一新应用中的三种组织，包含填充、排空、同步和存储成本。
+It is not possible to directly compare the absolute cycle with applications that use different binary/scheduling methods from the previous rounds. Here, we mainly compare three organizational methods within the same new application, including filling, emptying, synchronization, and storage costs.
 
-## 5. 输出队列深度
+## 5. Output Queue Depth
 
-5 个输出 tile，16 hardware warp：
+5 output tiles, 16 hardware warps:
 
-{table(['K', 'depth1 cycles', 'depth1 SMEM bytes', 'depth2 cycles', 'depth2 SMEM bytes', 'depth2 周期变化'], depth_rows)}
+{table(['K', 'depth1 cycles', 'depth1 SMEM bytes', 'depth2 cycles', 'depth2 SMEM bytes', 'depth2 cycle variation'], depth_rows)}
 
-depth2 多占 8 KiB 共享内存，但本组周期变化很小，不能把加深输出队列视作解决当前瓶颈的有效方法。
+depth2 occupies 8 KiB of shared memory, but the variation in this group's cycles is very small. Therefore, treating deepening the output queue as an effective method to solve the current bottleneck is not feasible.
 
-关键的 5-tile、K=64 用例各重复三次，范围如下。不同 seed/批次可有小幅周期差别，未将这些小差别作强结论。
+The key 5-tile, K=64 case is repeated three times, with the following ranges. There may be slight differences in cycles between different seeds/batches, but these minor differences are not considered to be significant.
 
-{table(['mode：2普通/3两阶段/4三阶段', 'C depth', 'min cycles', 'median cycles', 'max cycles'], repeats)}
+{table(['Mode: 2 Normal/3 Two-Stage/4 Three-Stage', 'C depth', 'min cycles', 'median cycles', 'max cycles'], repeats)}
 
-## 6. 实际阶段重叠
+## 6. Actual Phase Overlap
 
-使用未插入 kernel 时间戳的既有 SimX debug 事件。当前形状下，每输出 tile、每计算 warp 有 `(K/16)×32` 个 WGMMA 计算 uop；两阶段每计算 warp 有 16 个 FMIN_MAX，三阶段的独立 activation warp 每输出 tile 有 64 个 FMIN_MAX。按 warp 内顺序分组，并核对全部事件数量。
+Use existing SimX debug events without inserted kernel timestamps. Under the current configuration, each tile output and each warp calculation involves `(K/16)×32` WGMMA operations to process uops; in two-stage calculations, each warp involves 16 FMIN_MAX operations, and in three-stage independent activation, each tile output involves 64 FMIN_MAX operations. Group by the order within each warp, and verify the total number of events.
 
-{table(['mode', 'DXA transfers', 'WGMMA compute events', 'activation FMIN_MAX events', 'activation(j) 位于 compute(j+1) 时间窗口的事件', '与下一 tile TCU 事件同周期的不同 tick 数之和'], [[a['mode'], a['dxa_transfers'], a['wgmma_compute_events'], a['activation_events'], a['activation_events_during_next_compute_window'], a['same_cycle_activation_and_next_compute']] for a in activities])}
+{table(['mode', 'DXA transfers', 'WGMMA compute events', 'activation FMIN_MAX events', 'activation(j) is an event that occurs within the time window of compute(j+1).', 'Sum of different tick counts in the same cycle as the next tile TCU event'], [[a['mode'], a['dxa_transfers'], a['wgmma_compute_events'], a['activation_events'], a['activation_events_during_next_compute_window'], a['same_cycle_activation_and_next_compute']] for a in activities])}
 
-三阶段各输出 tile 的 activation 首个执行事件均晚于该 tile 的全部 WGMMA 计算事件；两阶段融合 epilogue 则检查每个 warp 完成自己的 K 归约后再处理其输出行，无须等待其他 warp 的独立输出行。三阶段观察到跨输出 tile 的计算/激活重叠；窗口交叠计数不等于硬件利用率，窗口也包含访存和调度等待。逐输出时间窗口见 `activity_v3.csv` 和 `activity_v4.csv`。
+In the three-stage architecture, the first execution event for each output tile's activation occurs later than all the WGMMA calculations for that tile. In the two-stage fusion epilogue, each warp processes its own K-reduction before processing its output rows, without waiting for the independent output rows of other warps. The three-stage architecture observes overlapping calculations/activations across output tiles. The window overlap count does not equal the hardware utilization rate, and the windows also include memory access and scheduling delays. For details on the output time windows, refer to `activity_v3.csv` and `activity_v4.csv`.
 
-当前 activation 是一个 warp 逐步遍历 2048 个 FP32 元素，执行共享内存读、fmax 和最终存储。它的活动跨度明显长于下一 tile 的 WGMMA 活动跨度，因此即使有重叠，吞吐仍可能被 activation 限制。BAR 的核心级 LSU drain、队列交接和寄存器/栈管理也可能贡献成本，尚未完成逐项因果分解。
+Currently, the activation process involves a step-by-step traversal of 2048 FP32 elements. This process includes operations such as shared memory reading, calculation of fmax, and final storage of results. Its activity range is significantly longer than that of the next tile in the WGMMA hierarchy. Therefore, even if there is any overlap between their activity ranges, the total throughput may still be limited by the capacity of the activation mechanism. The core-level LSU functions, queue management, and register/stack management involved in BAR may also contribute to the overall cost. However, the exact causal relationships between these factors and the total cost have not been fully analyzed yet.
 
-## 7. RTL 小规模检查
+## 7. RTL Small-Scale Inspection
 
-RTL 批次状态为 `{summary['rtl_status']}`。每例使用一个 CTA、K=16、seed=1。设备周期取自各后端的 `CHAIN cycles`。CPU 参考在 ReLU 之前覆盖正值、负值和零值。数值检查逐元素比对 ReLU 之后的输出。
+RTL batch status: `{summary['rtl_status']}`. Each case uses one CTA, K=16 and seed 1. Device cycles come from each backend's `CHAIN cycles`. Before ReLU the CPU reference covers positive, negative and zero values. The numerical check compares the post-ReLU output element by element.
 
 {rtl_table(rtl_pairs)}
 
 {rtl_note}
 
-单 tile 用例检查首次装填和收尾，双 tile 三阶段用例还会复用同一个输出槽。设备周期描述这一小规模输入下的两种模型，覆盖范围限于单核、单 CTA。
+The single-tile case checks the initial loading and finalization phases. The two-tile three-phase case will also reuse the same output slot. The device cycle describes two models under this small-scale input, with coverage limited to single-core and single CTA scenarios.
 
-## 8. 下一步
+## 8. Next step
 
-优先分解 activation 成本，例如比较 1/2 个 activation warp（保持 4 个计算 warp），并用 stage-role 对照区分共享内存交接与普通融合的差异；或采用连续元素分块以增加单个 activation warp 的并行访存。扩大资源时仍需记录总 warp/SMEM 代价。
+Prioritize the decomposition of activation costs. For example, compare 1/2 an activation warp (retaining 4 computational warps), and use stage-role to distinguish the differences between shared memory transfers and conventional fusion. Alternatively, use continuous element partitioning to increase the parallel memory access for a single activation warp. When expanding resources, still record the total warp/SMEM cost.
 
-应继续保留支持跨输出预取的普通融合强基线。完成多个 persistent CTA 的验证后，再扩展 L2 原子队列与 KMU placement。完整 WASP 编译器/RFQ、PPA 和跨核结果仍不在当前完成范围。
+It should continue to maintain the conventional fusion strong baseline that supports cross-output prefetching. After verifying multiple persistent CTA's, the L2 atomic queue and KMU placement will be expanded. The complete WASP compiler/RFQ, PPA, and cross-core results are not yet within the current completion scope.
 
-## 9. 复现
+## 9. Reproduction
 
 ```bash
 python3 'experiments/persistent_pipeline/run_persistent.py' --phase matrix --warps 16
@@ -350,7 +350,7 @@ python3 'experiments/persistent_pipeline/run_persistent.py' --phase rtl --warps 
 python3 'experiments/persistent_pipeline/analyze_persistent.py'
 ```
 
-源码镜像位于本目录 `persistent_pipeline/`，历史 SimX 数据在 `measurements.csv`。单核 RTL 批次的步骤、退出码和原始日志路径见 `results/persistent_pipeline/persistent_w16_rtl_results.json`（相对于仓库根目录）。在保留 `archive/logs/` 的 checkout 中，可单独运行最后一条分析命令从归档数据重新生成这些表格。
+The source code images are located in this directory: `persistent_pipeline/`. The historical SimX data is in `measurements.csv`. The steps of the single-core RTL batch, exit codes, and original log paths can be found in `results/persistent_pipeline/persistent_w16_rtl_results.json` (relative to the repository root directory). In the checkout with `archive/logs/`, you can run the last analysis command separately to regenerate these tables from the archived data.
 '''
     (HERE / 'RESULTS.md').write_text(report, encoding='utf-8')
     print(json.dumps(dict(simx=summary['simx_successful_executions'], rtl=summary['rtl_status'],

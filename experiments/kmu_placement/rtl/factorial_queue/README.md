@@ -1,48 +1,48 @@
-# 四个 tile 的发布与确认：同布局 2×2 RTL 对照
+# Publish and ACK policies: a matched four-tile 2×2 RTL comparison
 
-两核通过共享 L2 里的两个 8 KiB 槽传递 GEMM 结果。核 0 用四个 warp 做 GEMM，核 1 用一个 warp 做 ReLU。输入为 M=64、N=128、K=16、seed=1，输出是四个 64×32 的 FP32 tile。双核 RTL 模型包含实际的指令发射、DXA、LSU、KMU 和缓存，点积算术采用 DPI。[双核配置](../SYSTEM.md)
+The two cores pass the GEMM results through two 8 KiB slots in the shared L2 cache. Core 0 performs GEMM with four warps, while core 1 performs ReLU with one warp. The input parameters are M=64, N=128, K=16, seed=1. The output consists of four 64×32 FP32 tiles. The dual-core RTL model includes actual instruction issue, DXA, LSU, KMU, and cache structures. Dot product arithmetic is performed using DPI. [Dual-core configuration](../SYSTEM.md)
 
-四组共用一份代码布局。7,461 字节镜像中的 793 条指令位于相同地址，只有控制发布和确认的两个立即数可以不同。各策略仅改变执行释放屏障和通知另一个核的时机，仍按块写出独立的 ready 和 ack 序号。消费核读每块的 ready 后都执行获取屏障，生产核每次覆盖旧槽前仍等该槽的 ack。[内核改动](policies.patch) · [相同布局的字节级验证](results/layout.txt) · [镜像校验值](results/images.sha256)
+Four groups share one code layout. The 793 instructions in the 7,461-byte image are located at the same address; only two immediate numbers, used for control release and confirmation, can differ. Each strategy only changes the timing of executing the release barrier and notifying the other core. The independent ready and ack numbers are written out in blocks. The consumer core executes the acquisition barrier after reading each block's ready, while the producer core waits for the ack of the slot before overwriting the old slot. [Core Changes](policies.patch) · [Byte-Level Verification with the Same Layout](results/layout.txt) · [Image Verification Value](results/images.sha256)
 
-日志中策略名的第一个字母表示发布，第二个表示确认：`s` 为逐块，`p` 为每两块。设备开始执行到返回空闲的时间包含启动和收尾。L2 扫描周期按“至少一个 bank 在扫描”计，每个全局周期只记一次。生产核等槽取两个 `wait_seq` 各自用 MCYCLE 实际量到的时间之和，其中可以包含 L2 扫描。
+In the log, the first letter of the strategy name indicates the release, and the second one indicates the confirmation: `s` represents per tile, while `p` represents every two tiles. The time from when the device starts execution to when it returns to idle includes the startup and shutdown phases. The L2 scanning cycle is counted based on “at least one bank being scanned”; each global cycle is counted only once. For the producer core, two slots are taken, and `wait_seq` represents the sum of the actual times reached by MCYCLE, which can include L2 scanning.
 
-## 正确性与槽复用
+## Correctness and slot reuse
 
-四组在 SimX 和双核 RTL 中均通过主机校验。每组的 8,192 个 ReLU 输出逐元素匹配 CPU，两个槽中最后留下的 4,096 个原始 GEMM 值和四个 ready/ack 标志均正确，最终输出哈希都是 `8943531074603557669`。核 0 发射全部 512 个张量微操作，两个核各处理四块。[四组 RTL 汇总](results/summary.csv)
+All four groups passed the host verification in both SimX and dual-core RTL. The 8,192 ReLU outputs of each group matched element by element with the CPU. The last 4,096 original GEMM values and the four ready/ack flags in the two slots were correct, and the final output hash was `8943531074603557669`. Core 0 emitted all 512 tensor micro-operations, and each of the two cores processed four blocks. [Four sets of RTL summaries](results/summary.csv)
 
-RTL 的 LSU 追踪为每个 tile 匹配到 64 条 SIMD 写槽和 64 条读槽指令。八次实际槽复用中，生产核每次都成功读回旧 ack 后才发出首次覆盖写。成对发布时，第二块写入后才发布该对的第一个 ready。成对确认时，第二块读完后才发出该对的第一个 ack。每种策略的两次核内 MCYCLE 等待之和均等于主机读回的 `wait0`。[槽的读写次序](results/slot_lifetimes.csv) · [生产核逐槽等待](results/core_ack_waits.csv)
+The RTL LSU tracking matches 64 SIMD write slots and 64 read slot instructions per tile. In eight actual slot reuses, the producer cores successfully read back the old ack before issuing the first overwrite write. During paired releases, the first ready of the pair is issued only after the second write. During paired acknowledgments, the first ack of the pair is issued only after the second read is completed. The sum of the two MCYCLE waits within each core for each strategy equals the `wait0` read back by the host. [Order of Read/Write for slots](results/slot_lifetimes.csv) · [producer core slot waiting](results/core_ack_waits.csv)
 
-## 四种策略的测量结果
+## Results for the four synchronization policies
 
-| 生产核发布 | 消费核确认 | 每 bank 扫描次数 | L2 扫描周期 | 非扫描周期 | 生产核等槽周期 | 端到端周期 |
+| Producer publish policy | Consumer ACK policy | Scans per bank | L2 scan cycles | Non-scan cycles | Producer slot-wait cycles | End-to-end cycles |
 | --- | --- | ---: | ---: | ---: | ---: | ---: |
-| 逐块 | 逐块 | 79 | 164,773 | 43,003 | 19,649 | 207,776 |
-| 逐块 | 成对 | 71 | 148,140 | 44,124 | 22,309 | 192,264 |
-| 成对 | 逐块 | 46 | 96,019 | 46,049 | 23,230 | 142,068 |
-| 成对 | 成对 | 41 | 85,651 | 47,101 | 24,752 | 132,752 |
+| Block by block | Block by block | 79 | 164,773 | 43,003 | 19,649 | 207,776 |
+| Block by block | Paired | 71 | 148,140 | 44,124 | 22,309 | 192,264 |
+| Paired | Block by block | 46 | 96,019 | 46,049 | 23,230 | 142,068 |
+| Paired | Paired | 41 | 85,651 | 47,101 | 24,752 | 132,752 |
 
-端到端从设备启动计到设备返回空闲，含启动与排空。只要有一个 L2 bank 在扫描，当拍就计一次。扫描与非扫描两列相加等于端到端周期。等槽由生产核读取 MCYCLE 单独计时，可以与扫描重叠。两端都成对处理时，扫描少了 79,122 周期，非扫描多了 4,098 周期，净省 **75,024 周期（36.11%，1.57×）**。[原始指标](results/summary.csv)
+The end-to-end process from device startup to device idle state includes both startup and emptying phases. As long as one L2 bank is scanning, a count is recorded. The sum of the scanning and non-scoring columns equals the end-to-end cycle. The waiting slots are individually timed by the producer core using the MCYCLE metric, which can overlap with scanning. When both ends are processed in pairs, there is a reduction of 79,122 cycles due to scanning, and an increase of 4,098 cycles due to non-scoring. The net savings are **75,024 cycles (36.11%, 1.57×)**. [Original Metrics](results/summary.csv)
 
-![四种策略的端到端时间与成对确认的收益](results/queue_factorial.png)
+![End-to-end Time for Four Strategies and Benefits of Pair Confirmation](results/queue_factorial.png)
 
-## 各项贡献与交互
+## Main effects and interaction
 
-| 改变的策略 | 另一端逐块时节省的端到端周期 | 另一端成对时节省的端到端周期 | 两种条件的平均值 |
+| Policy changed | End-to-end cycles saved with other end per-tile | Cycles saved with other end paired | Mean across both conditions |
 | --- | ---: | ---: | ---: |
-| 生产核从逐块发布改为成对发布 | 65,708 | 59,512 | 62,610 |
-| 消费核从逐块确认改为成对确认 | 15,512 | 9,316 | 12,414 |
+| Change producer publication from per tile to per pair | 65,708 | 59,512 | 62,610 |
+| Change consumer acknowledgment from per tile to per pair | 15,512 | 9,316 | 12,414 |
 
-实现顺序给出两种等价的计算。先改发布再改确认，节省 65,708 + 9,316。先改确认再改发布，节省 15,512 + 59,512。两种路径都得到 75,024 周期。以两端都逐块为起点，把分别单独改一端的收益相加，会预测节省 81,220 周期，即耗时 126,556 周期。实测耗时 132,752 周期，相差 **6,196 周期**。若希望给两项各分配一个数，表中平均值将这段交互的影响等分，两项之和等于实际的联合收益。[2×2 差分和加性预测](results/factorial_effects.csv)
+The implementation sequence presents two equivalent computational processes. Changing the release phase before confirmation saves 65,708 + 9,316. Changing the confirmation phase before the release phase saves 15,512 + 59,512. Both approaches result in 75,024 cycles. Starting from changing each phase individually, the total savings are 81,220 cycles, which equals a total time of 126,556 cycles. However, the actual time taken was 132,752 cycles, with a difference of **6,196 cycles**. If we assign a number to each of the two processes, the average value in the table evenly distributes the impact of these interactions. The sum of the two values equals the actual combined benefit. [2×2 difference and additive prediction](results/factorial_effects.csv)
 
-扫描记录给出了这 6,196 周期的主要来源。无论生产端怎样发布，合并 ack 都让每个 bank 在消费核 fence 期间开始的扫描从 16 次降到 12 次。在生产核 fence 期间，逐块发布时合并 ack 还使每个 bank 的扫描从 63 次降到 59 次。成对发布时只从 30 次降到 29 次。相应地，合并 ack 在生产核 fence 窗口中少掉的扫描周期，从 8,294 降到 2,063，相差 6,231。消费核窗口另差 34 个扫描周期，非扫描时间抵消其中 69 周期，恰好得到 6,196。这里统计的是该拍的实际 RTL 状态。[扫描与 fence 的交集](results/factorial_effects.csv) · [各段 fence](results/fence_intervals.csv)
+The scan records provide the main source for these 6,196 cycles. No matter how the production side releases, the combined ack reduces the number of scans from 16 to 12 for each bank during the consumer core fence period. During the producer core fence period, the combined ack also reduces the number of scans from 63 to 59 for each bank when releasing in blocks. When releasing in pairs, it reduces the number of scans from 30 to 29. Accordingly, the number of scan cycles lost during the producer core fence window is reduced from 8,294 to 2,063, a difference of 6,231. The consumer core window also has a difference of 34 scan cycles, and non-scan time offsets 69 of those cycles, resulting in exactly 6,196. The statistics here represent the actual RTL state of the sequence. [The intersection of scanning and fencing](results/factorial_effects.csv) · [Each fence segment](results/fence_intervals.csv)
 
-成对确认还改变了谁先拿回槽。生产核逐块发布时，合并 ack 将等槽 0 的时间从 9,686 增至 21,877 周期，等槽 1 却从 9,963 降到 432 周期，两次合计只多 2,660 周期。成对发布时，对应为 12,224→24,434 和 11,006→318，合计多 1,522 周期。两种情况下，生产核复用槽 1 时都是第一次轮询即成功。两端都成对时生产核累计等待最长，整个设备却最早完成。[逐槽计数](results/core_ack_waits.csv) · [逐 tile 的 ready 与 ack](results/handoffs.csv)
+The paired confirmation also changed who would take back the slot first. When the producer core issued blocks one after another, the combined ack time for slot 0 increased from 9,686 cycles to 21,877 cycles. However, the time for slot 1 decreased from 9,963 cycles to 432 cycles. In total, there was only a difference of 2,660 cycles. When issued in pairs, this corresponded to a difference of 12,224→24,434 and 11,006→318 cycles, resulting in a total difference of 1,522 cycles. In both cases, the producer core successfully reused slot 1 on the first poll. When both ends were paired, the producer core had the longest waiting time in total, but the entire device was completed earlier. [Per Slot Count](results/core_ack_waits.csv) · [Tile-by-tile Ready and Ack](results/handoffs.csv)
 
-这些数值针对 K=16、四块、一个 ReLU warp 的短流。每个条件差额都来自本次共布局的四个新镜像。[同一组镜像上的八块实验与长度对照](../factorial_queue_eight/README.md)
+These values are for K=16, four blocks, and one ReLU warp in the short flow. Each conditional difference comes from the four new mirrors of this co-layout. [Eight Experiments on the Same Set of Mirrors with Length Comparisons](../factorial_queue_eight/README.md)
 
-## 复现
+## Reproduction
 
-从仓库根目录运行以下命令即可用归档的 RTL 事件重新验证结果。核提交、LSU、L2、fence 和设备启动/空闲在同一次仿真中采集。压缩日志为完整事件流，精简日志只移除了逐指令的 `CORE` 行。绘图需要 Matplotlib，其余离线检验只需 Python 3.10 或更新版本。
+Run the following command from the root directory of the repository to re-verify the results using the archived RTL events. Core submission, LSU, L2, fence, and device startup/idle are collected during the same simulation. The compressed log contains the complete event sequence, while the streamlined log only removes the instruction-by-instruction `CORE` lines. Matplotlib is required for plotting, and Python 3.10 or later is sufficient for the remaining offline verification tasks.
 
 ```bash
 p=experiments/kmu_placement/rtl/factorial_queue
@@ -51,7 +51,7 @@ python3 "$p/verify_slots.py" "$p/results"
 python3 "$p/plot_results.py" "$p/results"
 ```
 
-在 WSL/Linux 中从头运行时，先按[系统构建说明](../SYSTEM.md)准备 Vortex v3.0、原始四块 GEMM 应用、SimX 和双核 DPI RTL 模型，再从仓库根目录执行下列命令。构建步骤也会比较四份镜像，并以同一宿主执行四次 SimX 正确性检查。`--jobs` 控制同时运行的独立 RTL 进程数。
+When running the experiment from scratch in WSL/Linux, first prepare Vortex v3.0, the original four-block GEMM application, SimX, and the dual-core DPI RTL model using [System Construction Instructions](../SYSTEM.md). Then execute the following commands from the root directory of the repository. The build steps will also create four images, and four SimX correctness checks will be performed using the same host. `--jobs` controls the number of independent RTL processes that can run simultaneously.
 
 ```bash
 p=experiments/kmu_placement/rtl/factorial_queue

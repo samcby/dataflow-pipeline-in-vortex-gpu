@@ -1,40 +1,40 @@
-# 两个消费 warp 能否比四个更快？
+# Can two consumer warps outperform four?
 
-[上一轮](../eight_heavy56_w4/README.md)把参与后处理的 warp 从八个减到四个，八块 RTL 端到端周期减少了 32.25%。本轮在同一设备镜像上继续测两个 warp。每个 warp 要处理更多元素，但执行跨核内存屏障的 warp 更少。我们比较这两项变化在整次运行中各占多少周期。
+[The previous round](../eight_heavy56_w4/README.md) reduced the number of warps involved in post-processing from eight to four. This resulted in a reduction of 32.25% in the total RTL end-to-end cycles. We continued testing two warps on the same device image for this round. Each warp has to process more elements, but fewer warps execute cross-core memory barriers. We compared the cycles spent on these two changes throughout the entire operation.
 
-## 实验设置
+## Experimental Setup
 
-核 0 的四个工作 warp 做 GEMM。核 1 的两个或四个工作 warp 分摊 ReLU，以及每元素连续 56 次依赖前一结果的 FP32 FMA。矩阵 M=N=128、K=256，种子为 1，输出分成八块 64×32 的 tile。两个 8 KiB 槽经共享 L2 传递 GEMM 结果，每对 tile 一起发布和确认。两次启动都为每个 CTA 分配 256 个线程，并将生产与消费 CTA 分别放在核 0 和核 1。模型启用 DXA 和 TCU，采用 DPI 浮点和点积后端，发射、访存与同步走 RTL。
+Kernel 0's four working warps perform the GEMM operation. Kernel 1's two or four working warps are used for the ReLU operation, as well as for 56 consecutive iterations of FP32 FMA, where each element depends on the previous result. The matrix M=N=128, K=256, with a seed of 1. The output is divided into eight 64×32 tiles. The results of the GEMM operation are passed through two 8 KiB buffers via shared L2, and each pair of tiles is released and confirmed together. Both starts allocate 256 threads per CTA, with the production and consumption of CTAs assigned to Kernel 0 and Kernel 1, respectively. The model enables DXA and TCU, uses DPI floating-point and dot product backends, and the issue, memory access, and synchronization are implemented in RTL.
 
-本轮宿主增加了对参数 `2` 的接受；设备内核本身已根据参数设置参与 warp、元素步长和 CTA barrier 人数。两组共用同一份新宿主，设备镜像、ELF 和反汇编均与上轮逐字节相同。[宿主改动](host.patch) · [二进制摘要](results/images.sha256)
+This round of hosts has increased acceptance of the parameter `2`; the device kernel itself has already participated in warps, element step sizes, and CTA barrier personnel based on the parameter settings. Both groups share the same new host, and the device image, ELF, and disassembly are the same as the previous round. [Host Changes](host.patch) · [Binary Summary](results/images.sha256)
 
-## 结果
+## Results
 
-**两个消费 warp 跑完需要 659,316 周期，较四个的 628,183 多用 31,133 周期（4.96%）。** 按同一个设备镜像汇总目前测过的三个宽度，八减四有收益，四减二则出现回退。八 warp 数据取自上轮，四 warp 以本轮重跑为准；两次四 warp 从启动到空闲的 115,089 条设备观察记录逐条一致。
+**The two consumer warp runs took 659,316 cycles, which is 31,133 cycles more than the four runs, which took 628,183 cycles. This represents a difference of 4.96%.** summarizes the three widths that have been measured so far. Reducing from eight to four yields benefits, while reducing from four to two results in a regression. The eight-warp data is taken from the previous round, while the four-warp data is based on this round's rerun. The 115,089 device observation records from the two four-warp runs are consistent with each other.
 
-| 消费 warp | RTL 端到端 | L2 扫描 | 消费窗口内无扫描 | 其余无扫描 | 生产核等槽 | timing SimX |
+| Consumer warps | End-to-end RTL cycles | L2 scan cycles | Non-scan cycles inside consumer window | Other non-scan cycles | Producer slot-wait cycles | Timing SimX |
 | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | 8 | 927,204 | 648,940 | 144,640 | 133,624 | 320,326 | 259,915 |
 | 4 | **628,183** | 334,254 | 161,363 | 132,566 | **186,968** | 271,575 |
 | 2 | 659,316 | 217,504 | 312,472 | 129,340 | 236,788 | 423,026 |
 
-两组均跑到设备空闲。主机检查的 16,384 个输出全部正确，输出哈希为 `10717481984264398632`。每次运行的八个 tile 合计执行 16,384 个张量微操作、917,504 次有效元素 FMA。六次覆盖旧槽之前都已收到该槽上一代的 ack，最终 ready 和 ack 序号均为 7、8。[三档宽度对照](results/width_sweep.csv) · [四 warp 重跑核对](results/w4_control.csv) · [队列交接](results/handoffs.csv)
+Both groups reached the device idle state. The 16,384 outputs checked by the host were all correct, with the output hash being `10717481984264398632`. Each of the eight tiles executed a total of 16,384 tensor microoperations and 917,504 valid element FMA operations. Before covering the old slots six times, acknowledgments from the previous generation of slots were received. The final ready and acknowledgment numbers were both 7 and 8. [Three-Stage Width Comparison](results/width_sweep.csv) · [Four Warps Re-run Check](results/w4_control.csv) · [Queue Handover](results/handoffs.csv)
 
-**省下的时间在屏障，增加的时间集中在消费核处理 tile。** 从四个 warp 减至两个，消费核进入内存屏障等待的次数从 48 降至 24，每个 L2 bank 的扫描从 160 次降至 104 次。按执行的屏障指令拆分，获取 tile 时少扫 66,400 周期，成对释放时少扫 45,972 周期，生产核发布时少扫 4,378 周期，合计少扫 **116,750** 周期。八块从读槽到最后输出写请求的耗时却增加 **151,109** 周期，两档在这些窗口内都没有 L2 扫描。其余非扫描时间省下 **3,226** 周期，因此整次运行多花 **151,109 − 116,750 − 3,226 = 31,133** 周期。[按屏障指令归因](results/fence_roles.csv) · [逐块事件](results/tile_service.csv)
+**The time saved is spent on the barrier, while the increased time is focused on the consumer cores processing tiles.** Reducing from four warps to two, the number of times the consumer cores wait for memory barriers has decreased from 48 to 24. The number of scans per L2 bank has decreased from 160 to 104. Breaking down the barrier instructions by execution, there is a reduction of 66,400 cycles when acquiring tiles, 45,972 cycles when releasing in pairs, and 4,378 cycles when releasing by the producer cores. Overall, there is a reduction of 66,400 cycles. **116,750** Period. The time taken for eight blocks from the read slot to the final output of write requests has increased. **151,109** In both cycles, there is no L2 scanning within these windows. The remaining non-scanning time is saved. **3,226** Cycle, therefore the entire run takes longer **151,109 − 116,750 − 3,226 = 31,133** Period. [Attribution by Barrier Instruction](results/fence_roles.csv)   ·   [Block-by-block events](results/tile_service.csv)
 
-逐块追踪还有两个交叉验证。每块都完成 3,584 条满 32 lane 的 FMA 指令；把各块从第一条到最后一条 FMA 退休的跨度相加，四 warp 为 158,185 周期，两 warp 为 309,354。这个跨度包含相邻指令之间的等待。按每对 tile 最后一条输出写请求划界，两个 warp 的四段分别多花 15,148、3,668、12,451、8,244 周期。最后一对之后的排空反而缩短 8,378 周期，仍未抵消前面累计的差距。[逐对进度和排空](results/pair_progress.csv)
+There are also two steps of cross-validation involved in the process of tracking each piece individually. Each block contains 3,584 instructions that meet the requirement of 32 lanes. Adding up the durations of all those retirements from the first to the last FMA entry, we get that four warps correspond to 158,185 cycles, while two warps correspond to 309,354 cycles. This duration includes the time required for waiting between adjacent instructions. The boundary between each pair of tiles is determined based on the last output request received. The two warp segments require additional processing times of 15,148, 3,668, 12,451, and 8,244 cycles respectively. After the last pair, the empty cycles became even shorter, by a total of 8,378 cycles. However, this still did not offset the cumulative difference from earlier stages. [Pairwise Progress and Emptying](results/pair_progress.csv)
 
-![两个与四个消费 warp 的 RTL 周期和输出进度](results/consumer_warps.png)
+![Two and four warp-consuming RTL cycles and output progress](results/consumer_warps.png)
 
-SimX 也测得两个 warp 较慢，幅度为 55.77%。在 RTL 上，减少参与 warp 带来的扫描节省抵消了大部分消费侧开销，最终差距为 4.96%。针对这组短流负载，四 warp 适合作为下一步的跨核基线。可以保留两个工作 warp，将每个线程交错处理的独立输出元素从四个增到八个，维持每个元素 56 次 FMA 的依赖顺序；用同样的正确性检查和计时，看能否缩短 FMA 退休跨度而保留较低的屏障开销。[当前后处理循环](../../../unified_evaluation/stage_balance/post.h)
+SimX also measured two warps being slower, by a margin of 55.77%. In the RTL, reducing the number of warps resulted in savings in scanning, which offset most of the consumption-side overhead. The final difference was 4.96%. For this set of short-flow loads, four warps seem to be a suitable baseline for cross-core testing. It is possible to keep two working warps, and increase the number of independent output elements processed by each thread from four to eight. Maintain the dependency order of 56 FMA operations per element. Using the same correctness checks and timing, see if it is possible to shorten the FMA retirement interval while maintaining lower barrier overhead. [Current Post-processing Loop](../../../unified_evaluation/stage_balance/post.h)
 
-## 指标如何计数
+## Counter definitions
 
-RTL 端到端周期从设备启动到返回空闲，含启动和排空。只要有一个 L2 bank 正在扫描，当拍就计为扫描周期。对其余各拍，我们再区分是否落在某个 tile 的消费窗口：从消费核发出第一条槽数据读请求算起，直到最后一条输出写请求所在拍结束。这样，扫描、消费窗口内的非扫描、消费窗口外的非扫描三项恰好合为端到端时间。生产核等槽是单独的计数器，可能与上述各项重叠。SimX 周期取宿主启动前到等待事件返回的 MCYCLE 差值，比较同一后端的两档宽度。
+The RTL end-to-end cycle includes the time from device startup to return to idle state, including startup and emptying. As long as one L2 bank is scanning, each scan cycle is counted. For the remaining cycles, we distinguish whether they fall within a consumption window: starting from the first slot data read request sent by the consumer core, until the end of the cycle containing the last output write request. In this way, the non-scanning within the consumption window, the non-scanning outside the consumption window, and the scanning within the consumption window exactly sum up to the end-to-end time. The slots reserved for the producer core are separate counters and may overlap with the above categories. The SimX cycle is the difference between the time before the host starts and the time when the waiting event is returned, comparing the two levels of width of the same backend.
 
-## 复现
+## Reproduction
 
-从仓库根目录运行。前两条 Python 命令分别从原始日志重建端到端和逐块结果。第三条命令将本轮与上轮的八 warp 归档对齐，并比较两次四 warp 从启动到空闲的全部已记录设备事件。分析使用 Python 3.10+，绘图使用 Matplotlib，可以省略 `--plot`。
+Run from the root directory of the repository. The first two Python commands reconstruct the end-to-end and block-by-block results from the original logs. The third command aligns this round with the eight warps of the previous round, and compares all the recorded device events for both the four-warps and the start-to-idle process. Analysis is performed using Python 3.10+, and plotting is done with Matplotlib. The `--plot` can be omitted.
 
 ```bash
 p=experiments/kmu_placement/rtl/eight_heavy56_w2
@@ -43,7 +43,7 @@ python3 "$p/tile_service.py" "$p/results" --plot
 python3 "$p/width_sweep.py" "$p/results"
 ```
 
-从头跑设备时，先按[上轮复现说明](../eight_heavy56_w4/README.md#复现)构建四 warp 应用、双核 DPI 模型与观察器，然后在同一 Linux/WSL 环境执行以下命令。`build.sh` 会独立创建本轮应用，验证旧镜像摘要，编译新宿主并执行两次 timing SimX。`run_rtl.py` 为每档启动独立 RTL 进程，验证设备空闲和主机读回后才归档。
+When running the device from scratch, first build a four-warp application, a dual-core DPI model, and an observer using [Explanation of the previous iteration's results](../eight_heavy56_w4/README.md#reproduction). Then, execute the following commands in the same Linux/WSL environment. `build.sh` will independently create the current iteration of the application, verify the old image summary, compile the new host, and perform two timing SimX runs. `run_rtl.py` will start an independent RTL process for each iteration, verify the device's idle state, and archive the results only after the host has read back the data.
 
 ```bash
 p=experiments/kmu_placement/rtl/eight_heavy56_w2
@@ -55,4 +55,4 @@ python3 "$p/tile_service.py" "$out" --plot
 python3 "$p/width_sweep.py" "$out"
 ```
 
-后续的[每线程四个与八个独立输出的 RTL 对照](../eight_heavy56_ilp/README.md)固定两个消费 warp，直接检验增加线程内计算并行度能否追回这段时间。
+The subsequent [Four or eight independent outputs per thread in RTL comparison](../eight_heavy56_ilp/README.md) fixed two consumption warps. We directly checked whether increasing the parallel computing within threads could make up for the lost time.

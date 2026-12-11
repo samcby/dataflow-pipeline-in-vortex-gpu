@@ -91,7 +91,7 @@
     }
   ],
   "rtl_error": null,
-  "rtl_note": "已验证 3/3 组同输入 SimX/RTL 输出哈希，且两端报告的 CPU 参考样本分布一致。 该批共用的 kernel 镜像 SHA-256 为 `f661298f4e34260623edf0cad006ada8838f985729367a6642cf7ff00312c403`。",
+  "rtl_note": "Output hashes matched for 3/3 paired SimX/RTL inputs, and both backends reported the same CPU-reference sample distribution. All runs in this batch used kernel image SHA-256 `f661298f4e34260623edf0cad006ada8838f985729367a6642cf7ff00312c403`.",
   "rtl_pairs": [
     {
       "name": "t1_k16_v2_q1_g1_s1",

@@ -1,65 +1,65 @@
-# 双槽 GEMM–ReLU 流水线从四个 tile 增到八个
+# Scaling the two-slot GEMM–ReLU pipeline from four to eight tiles
 
-这次改变的是矩阵行数和两个槽的复用次数。核 0 的四个 warp 计算 GEMM，将 64×32 个 FP32 中间值写进一个槽并发布 ready。核 1 的一个 warp 读槽、计算 ReLU 并写出结果，再通过 ack 归还槽。策略名的第一个字母表示发布，第二个表示确认。S 表示该端的每个工作 warp 逐块执行释放屏障，P 表示每两块执行一次。即使成对处理，每个 tile 仍有自己的 ready 和 ack 序号，消费核仍逐块执行获取屏障。
+The changes this time involve the number of rows in the matrix and the number of times two slots are reused. Core 0 has four warps that perform the GEMM operation, writing 64×32 FP32 intermediate values into one slot and releasing the status. Core 1 has one warp that reads from the slot, computes ReLU, and writes the result back into the slot via an ack. The first letter of the strategy name indicates the release action, and the second letter indicates the confirmation action. The letter S indicates that each working warp on this side executes the release barrier block by block, while the letter P indicates that the confirmation barrier is executed every two blocks. Even when processed in pairs, each tile still has its own ready and ack sequence numbers. The consumer core still execute the acquisition barrier block by block.
 
-## 对照条件
+## Experimental controls
 
-| | 四块 | 八块 |
+| Metric | Four tiles | Eight tiles |
 | --- | --- | --- |
-| GEMM 尺寸 M×N×K | 64×128×16 | 128×128×16 |
-| 槽 0 使用的 tile | 0、2 | 0、2、4、6 |
-| 槽 1 使用的 tile | 1、3 | 1、3、5、7 |
-| 每组实际覆盖旧槽 | 2 次 | 6 次 |
+| GEMM Size M×N×K | 64×128×16 | 128×128×16 |
+| Tile used in slot 0 | 0,2 | 0,2,4,6 |
+| Tile used in Slot 1 | 1,3 | 1,3,5,7 |
+| Each group actually covers the old slots. | 2 times | 6 times |
 
-八块运行直接加载四块实验的四份设备镜像。硬件配置和 RTL 观察器也通过 SHA-256 匹配。两个长度都使用 2 核、每核 8 个 warp、每 warp 32 个 lane、发射宽度 4、DXA、TCU 和共享 L2，关闭私有数据缓存。张量点积使用 Vortex 的 DPI 算术模型，指令发射、访存、屏障和双槽协议运行在 Verilated RTL 中。每个组合独立启动设备。主机先用原种子 1 生成上半个 A 和完整 B，再接着生成 A 的新 64 行，因此前四个 tile 的输入和 CPU 参考与四块实验完全一致。[四块对照](../factorial_queue/README.md) · [硬件与 DPI 模型](../SYSTEM.md) · [主机改动](eight_tiles.patch) · [八块镜像校验值](results/images.sha256)
+Eight devices are used to directly load four copies of the experimental device images from the four devices. The hardware configurations and RTL observers are also matched using SHA-256. Both lengths use 2 cores, 8 warps per core, 32 lanes per warp, a transmission width of 4, DXA, TCU, and shared L2. Private data caches are disabled. Tensor dot products use Vortex's DPI arithmetic model. Instruction issue, memory access, barriers, and double-tape protocols are implemented in the Verilated RTL. Each combination of devices is started independently. The host first generates the upper half of A and the entire B using the original seed 1, then generates 64 new lines of A. Therefore, the inputs of the first four tiles and the CPU reference are completely consistent with those of the four devices used in the experiment. [Four Comparisons](../factorial_queue/README.md) · [Hardware and DPI Model](../SYSTEM.md) · [Host Changes](eight_tiles.patch) · [Eight Mirror Verification Values](results/images.sha256)
 
-## 正确性与槽复用
+## Correctness and slot reuse
 
-四组八块 SimX 与四组双核 RTL 均通过。每次运行的 16,384 个 ReLU 输出逐元素符合 CPU 参考，前四块哈希为 `8943531074603557669`，八块哈希为 `15631502380917375781`。主机读回的最后两个槽共 4,096 个 GEMM 原始值均匹配，两个槽的 ready 与 ack 最终都是 7、8。每组两核各完成八块，TCU 发射计数为核 0 的 1,024 和核 1 的 0。[独立 CPU 参考](results/cpu_reference.txt) · [RTL 主机读回示例](results/rtl_pp.log)
+Both the four-group eight-blocks SimX and the four-groups dual-core RTL passed the test. The 16,384 ReLU outputs per run were element-wise consistent with the CPU reference. The first four blocks had a hash of `8943531074603557669`, and the eighth block had a hash of `15631502380917375781`. The last two slots of the host readback contained 4,096 original GEMM values, all of which matched. The ready and ack values for both slots were ultimately 7 and 8. Each group of two cores completed eight blocks; the TCU issue count was 1,024 for core 0 and 0 for core 1. [Standalone CPU Reference](results/cpu_reference.txt) · [RTL Host Readback Example](results/rtl_pp.log)
 
-四组共发生 **24 次实际覆盖**。逐条追踪确认，每次都先在生产核读回上一代 ack，再发出覆盖写。每块 64 条 SIMD 写槽指令都早于 ready，64 条读槽指令均出现在消费核读到 ready 之后，写回寄存器均早于 ack。对包括已覆盖代在内的全部 32 块，额外对照 CPU 检查了 2,048 个生产端 lane 0 写入值和 1,998 个消费端末次提交包中 lane 0 有效的读回值。每组的六次等槽实测之和等于主机读回的等待计数。[逐代槽记录](results/slot_lifetimes.csv) · [六次覆盖前的等待](results/core_ack_waits.csv) · [采样值检查](tile_costs.py)
+A total of **24 actual coverage instances** incidents occurred in four groups. We follow a step-by-step approach to ensure accuracy. Each time, we first generate a core read back to the previous generation’s Ack, and then perform a overwrite write operation. Each of the 64 SIMD write instructions is executed before the “ready” signal is received. All 64 read instructions are executed after the consumer core has received the “ready” signal. Additionally, all write operations to registers occur before the “ack” signal is received. For all 32 blocks, including those that have already been overwritten, 2,048 write values from lane 0 on the producer side were examined, along with 1,998 valid read values from lane 0 in the packets submitted by the consumer side. The sum of the six measurements for each group equals the number of waits encountered during the host’s read operations. [Generation Slot Record](results/slot_lifetimes.csv)  ·  [Waiting before the six-layer overlay](results/core_ack_waits.csv)  ·  [Sampling Value Inspection](tile_costs.py)
 
-## 从四块增到八块，谁受益
+## Scaling from four to eight tiles
 
-相同八块输入和 PP 设备镜像上的双核普通融合也已完成，端到端为 16,588 周期。[普通融合与跨核 PP 的直接对照](../factorial_eight_fused/README.md)
+The dual-core conventional fusion on the same eight-input and PP device image has also been completed, with an end-to-end time of 16,588 cycles. [conventional fusion vs. Cross-Nucleus PP: A direct comparison](../factorial_eight_fused/README.md)
 
-下面的箭头表示四块 → 八块。每 tile 指标用完整运行的总数除以输出数，保留一位小数。
+The arrows indicate that from four blocks, we get eight blocks. The metric for each tile is calculated by dividing the total number of complete runs by the number of outputs, rounded to one decimal place.
 
-| 发布 / 确认 | 八块端到端周期 | 端到端周期 / tile | L2 扫描周期 / tile | 生产核等槽周期 / tile |
+| Publish / ACK | End-to-end cycles for 8 tiles | End-to-end cycles/tile | L2 scan cycles/tile | Producer slot-wait cycles/tile |
 | --- | ---: | ---: | ---: | ---: |
-| 逐块 / 逐块（SS） | 408,196 | 51,944.0 → 51,024.5 | 41,193.3 → 41,216.0 | 4,912.3 → 7,010.9 |
-| 逐块 / 成对（SP） | 372,607 | 48,066.0 → 46,575.9 | 37,035.0 → 36,264.5 | 5,577.3 → 8,004.9 |
-| 成对 / 逐块（PS） | 272,953 | 35,517.0 → 34,119.1 | 24,004.8 → 23,492.4 | 5,807.5 → 8,602.5 |
-| 成对 / 成对（PP） | 265,106 | 33,188.0 → 33,138.3 | 21,412.8 → 21,924.5 | 6,188.0 → 9,281.4 |
+| Block-by-block / Block-by-block (SS) | 408,196 | 51,944.0 → 51,024.5 | 41,193.3 → 41,216.0 | 4,912.3 → 7,010.9 |
+| Block-by-block / Pair-by-pair (SP) | 372,607 | 48,066.0 → 46,575.9 | 37,035.0 → 36,264.5 | 5,577.3 → 8,004.9 |
+| Pair / Block-by-Block (PS) | 272,953 | 35,517.0 → 34,119.1 | 24,004.8 → 23,492.4 | 5,807.5 → 8,602.5 |
+| Pairs / Pairwise (PP) | 265,106 | 33,188.0 → 33,138.3 | 21,412.8 → 21,924.5 | 6,188.0 → 9,281.4 |
 
-PP 比 SS 少用 **143,090 周期（35.05%）**，四块时少用 75,024 周期（36.11%）。PP 每块仅再省约 50 拍（0.15%）。八块下从 SS 改到 PP，每个 bank 的扫描从 158 次降到 84 次。全局扫描少了 154,332 拍，非扫描多了 11,242 拍，差额正好等于端到端节省量。[两个长度的完整数据](results/length_comparison.csv)
+PP uses fewer **143,090 cycles (35.05%)** units than SS, by a total of 75,024 cycles (36.11%) for four units. For each unit, there is also a reduction of approximately 50 picoseconds (0.15%). When switching from SS to PP for eight units, the number of scans per bank drops from 158 to 84. This results in a total reduction of 154,332 picoseconds in global scans, with an additional 11,242 picoseconds in non-scan operations. The difference is exactly equal to the overall savings achieved by switching from SS to PP. [Complete data for two lengths](results/length_comparison.csv)
 
-PP 在 tile 2、4、6 都要等同一对的第一个 ack，分别等 24,445、24,393、24,421 拍。接着复用另一个槽时，tile 3、5、7 的旧 ack 都在第一次轮询成功，等待仅 337、337、318 拍。PP 平均每次实际覆盖的等待从四块的 12,376 拍变为八块的 12,375 拍。八块时需要等槽的 tile 占 6/8，四块时只占 2/4，这解释了按全部输出平均时等槽明显上升。[实际等待](results/core_ack_waits.csv)
+PP waits for the first ack in tiles 2, 4, 6, which takes 24,445, 24,393, and 24,421 ticks respectively. Then, when reusing another slot, the old acks in tiles 3, 5, 7 are successfully processed during the first polling, with only 337, 337, and 318 ticks of waiting. The average waiting time for PP during actual coverage has decreased from 12,376 ticks for four tiles to 12,375 ticks for eight tiles. This means that for eight tiles, the waiting time is 6/8 of the total tiles, while for four tiles, it's only 2/4 of the total tiles. This explains the significant increase in waiting time when dealing with slots. [Actual Waiting Time](results/core_ack_waits.csv)
 
-![每块端到端周期、每两块完成节奏和生产核六次等槽](results/stream_length.png)
+![Each end-to-end cycle, the rhythm of two blocks, and six cycles per producer core for each slot](results/stream_length.png)
 
-## 成对发布和成对确认能叠加多少
+## Interaction between paired publish and paired ACK
 
-| 从逐块改成成对 | 四块节省 / tile | 八块节省 / tile | 八块整次节省 |
+| Change from per-tile to paired | Cycles saved per tile (4 tiles) | Cycles saved per tile (8 tiles) | Total cycles saved (8 tiles) |
 | --- | ---: | ---: | ---: |
-| 改发布，保持逐块确认 | 16,427 | 16,905.4 | 135,243 |
-| 改发布，保持成对确认 | 14,878 | 13,437.6 | 107,501 |
-| 改确认，保持逐块发布 | 3,878 | 4,448.6 | 35,589 |
-| 改确认，保持成对发布 | 2,329 | 980.9 | 7,847 |
-| 两端同时改 | 18,756 | 17,886.3 | 143,090 |
+| Change publish policy, retain per-tile ACK | 16,427 | 16,905.4 | 135,243 |
+| Re-release, maintaining the paired confirmation | 14,878 | 13,437.6 | 107,501 |
+| Confirmed, maintaining block-by-block release. | 3,878 | 4,448.6 | 35,589 |
+| Confirmed, maintain the paired release. | 2,329 | 980.9 | 7,847 |
+| Both ends are being modified simultaneously. | 18,756 | 17,886.3 | 143,090 |
 
-八块时，两项单独收益相加会预测少用 170,832 拍，实际少用 143,090 拍。少省的 **27,742 拍**由 27,069 个扫描周期和 673 个非扫描周期组成。按输出数折算，这一差额从四块的 1,549 拍/tile 增到八块的 3,467.75 拍/tile。合并确认在两种发布模式下，都让每个 bank 在消费核屏障期间的扫描从 32 次降到 24 次。差别发生在生产核屏障期间。逐块发布时，这部分扫描从 126 次降到 115 次，成对发布时却从 58 次升到 60 次。仅生产核屏障期间的扫描就解释了 26,996 拍的交互差额。[各因素与扫描状态的实测差分](results/factorial_effects.csv)
+After eight blocks, the combined savings from the two separate gains is predicted to be 170,832 peta, and the actual savings are 143,090 peta. The saved **27,742 Pixels** consists of 27,069 scanning cycles and 673 non-scanning cycles. Calculated based on the output number, this difference increases from 1,549 peta/tile for four blocks to 3,467.75 peta/tile for eight blocks. Combining these results shows that in both release modes, the number of scans per bank during the consumer core barrier period is reduced from 32 to 24. The difference occurs during the producer core barrier period. During block-by-block release, this number is reduced from 126 to 115, while during pair-by-pair release, it increases from 58 to 60. The 26,996 peta of the interaction difference is explained by the scans during the producer core barrier period. [Measured Differences between Various Factors and Scanning States](results/factorial_effects.csv)
 
-按每一对的第二个 ack 切分八块时间线，首对、第二对、第三对、末对的交互分别为 −33,196、−12,930、−6,559、+24,943 拍。负值表示两项合用的节省量小于两项单独节省量之和。四块对应的首对和末对为 −33,199、+27,003 拍。两个长度下所有策略的最终排空均为 1,818 拍。延长后首对几乎未变，新增的中间两对贡献了 −19,489 拍，末对抵消的交互也少了 2,060 拍。这些数字描述了两次独立运行中的实际进度窗口。[各对的扫描与耗时](results/pair_intervals.csv) · [不同长度的交互](results/length_effects.csv)
+Each pair of signals is divided into eight segments of time line. The interactions between the first pair, second pair, third pair, and last pair are respectively −33,196, −12,930, −6,559, +24,943 cycles. A negative value indicates that the total savings resulting from combining the two measures are less than the sum of the individual savings. The four corresponding pairs are −33,199 and +27,003. For both lengths, the total number of empty spaces for all strategies is 1,818. After the extension, the first pair remained almost unchanged. The two additional pairs contributed a total of −19,489 beats. Meanwhile, the interactions between the last pair were reduced by 2,060 beats. These numbers represent the actual progress levels during the two separate runs. [Each pair of scans and their durations](results/pair_intervals.csv)  ·  [Interactions of Different Lengths](results/length_effects.csv)
 
-## 怎样读逐块数据
+## Interpreting the per-tile measurements
 
-- **端到端**从设备启动边沿到设备回到空闲，除以输出数即每 tile 的摊销周期。逐 tile 时间从上一次 ack 到当前 ack，第一块从启动开始，最终 ack 后的排空单列。所有时间段相加等于完整端到端周期。
-- **L2 扫描**按同一时间窗内至少一个 bank 处于扫描状态的周期计数，同一拍多个 bank 扫描只记一次。逐块表还列出该段内 bank 0 开始扫描的次数，便于区分扫描的持续时间和启动次数。
-- **生产核等槽**由生产核读取 MCYCLE，记录为写入当前 tile 等待上一代 ack 的时间。前两块用空槽，等槽为零。这段等待可以与别的 tile 的工作和 L2 扫描重叠。
-- 成对确认时，一对 tile 的两个 ack 紧挨着。在比较产出节奏时，从一对的第二个 ack 量到下一对的第二个 ack，再除以 2。第一对包含启动，最后一对之后还有设备排空。[逐块扫描、间隔和等待](results/per_tile.csv) · [逐对完成间隔](results/pair_intervals.csv)
+- **End-to-End**: The time from when the device starts to when it returns to an idle state. This time is divided by the number of outputs, resulting in the cycle of depreciation for each tile. The time taken to process each tile is measured from the last “ack” signal to the current “ack” signal. The first tile is processed from the start, and the last column after the final “ack” signal is left empty. The sum of all the time periods equals the entire end-to-end cycle.
+- **L2 Scanning**: Count the number of periods during which at least one bank is in the scanning state within the same time window. Multiple banks being scanned during the same period will only be counted once. The table also lists the number of times scanning has been initiated from bank 0 within that segment. This helps to distinguish between the duration of the scanning process and the number of times scanning was attempted.
+- **producer core and other slots** is read by the producer core during the MCYCLE cycle, and it is recorded as the time spent waiting for the previous generation's ACK before writing to the current tile. The first two values are empty slots, and the waiting time is zero when the slots are empty. This waiting period can overlap with the work of other tiles and L2 scanning.
+- During paired confirmation, two acks from a pair of tiles are adjacent to each other. When comparing the output rates, divide the amount of the second ack from a pair by the second ack of the next pair, then divide that result by 2. The first pair includes the initialization, and the last pair includes device emptying. [Block-by-block scanning, spacing, and waiting](results/per_tile.csv) · [Pair Completion Intervals](results/pair_intervals.csv)
 
-八块实测的每格依次为**距前一 ack 的周期 / 其中的 L2 扫描周期 / 生产该 tile 时的等槽周期**。最后一行从最后一个 ack 量到设备空闲。
+The eight measured values for each cell are sequentially **Period since the previous ack / L2 scan period within that period / Slot period when the tile was produced**. The last row shows the amount from the last ack to the device being idle.
 
 | tile | SS | SP | PS | PP |
 | --- | ---: | ---: | ---: | ---: |
@@ -71,11 +71,11 @@ PP 在 tile 2、4、6 都要等同一对的第一个 ack，分别等 24,445、24
 | 5 | 50,533 / 41,719 / 9,149 | 113 / 0 / 392 | 17,249 / 8,422 / 10,531 | 113 / 0 / 337 |
 | 6 | 50,681 / 41,795 / 9,726 | 90,019 / 71,021 / 21,033 | 47,989 / 37,543 / 12,282 | 62,384 / 41,770 / 24,421 |
 | 7 | 16,736 / 8,328 / 9,978 | 85 / 0 / 432 | 16,736 / 8,328 / 10,917 | 85 / 0 / 318 |
-| 排空 | 1,818 / 0 / — | 1,818 / 0 / — | 1,818 / 0 / — | 1,818 / 0 / — |
+| Emptying | 1,818 / 0 / — | 1,818 / 0 / — | 1,818 / 0 / — | 1,818 / 0 / — |
 
-## 复现
+## Reproduction
 
-从仓库根目录执行。已有归档日志时，以下命令只需 Python 3.10+。最后一条绘图命令另需 Matplotlib。
+Execute from the root directory of the repository. If there are archived logs, the following command only requires Python 3.10+. The last plotting command requires Matplotlib additionally.
 
 ```bash
 p=experiments/kmu_placement/rtl/factorial_queue_eight
@@ -85,7 +85,7 @@ python3 "$p/tile_costs.py" "$p/results"
 python3 "$p/plot_results.py" "$p/results"
 ```
 
-要重新执行仿真，先按[系统构建说明](../SYSTEM.md)准备 Vortex v3.0 和双核 DPI RTL 环境。从仓库根目录执行下面的命令。已有四块设备镜像及观察器时，可直接从八块的 `build.sh` 开始。它重新构建主机，核对四份设备镜像并运行四组 SimX。每组 RTL 的精简日志和压缩的逐指令日志来自同一次运行。
+To re-run the simulation, first prepare the Vortex v3.0 and dual-core DPI RTL environment using [System Construction Instructions](../SYSTEM.md). Execute the following command from the root directory of the repository. When there are four device images and observers available, you can start from the eight-block `build.sh` setup. It rebuilds the host, checks the four device images, and runs four sets of SimX. The reduced logs and compressed instruction-level logs for each RTL come from the same run.
 
 ```bash
 p=experiments/kmu_placement/rtl/factorial_queue_eight

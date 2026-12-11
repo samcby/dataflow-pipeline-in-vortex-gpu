@@ -1,27 +1,27 @@
-# 核内 GEMM–ReLU：一个与两个输出槽
+# Intra-core GEMM–ReLU with one or two output slots
 
-相同 SimX 硬件、输入和每核八个输出 tile。A/B 保留双缓冲，每个 CTA 使用 1 个 loader warp、4 个 GEMM warp 和 1 个 ReLU warp。处理每个输出的顺序相同。唯一的 kernel 处理改动是将本地 C 槽按每核输出序号轮转：双槽各占 8 KiB，共享内存每 CTA 多申请 8 KiB。输入 barrier 0–3 保留；两个输出槽分别用 ready 4/5 和 free 6/7。计算者写入第 3 个及以后的输出时等待对应槽释放，退出前按顺序收齐最后两个释放信号。
+The same SimX hardware, with inputs and eight output tiles per core. A/B retains double buffering; each CTA uses 1 loader warp, 4 GEMM warps, and 1 ReLU warp. The order of processing each output is the same. The only kernel modification is that the local C slots are rotated by the output sequence per core: each of the two output slots occupies 8 KiB, and shared memory is requested 8 KiB more per CTA. Input barriers 0–3 are retained; the two output slots are labeled as ready 4/5 and free 6/7. The calculator waits for the corresponding slot to be released when writing to the 3rd and subsequent outputs, and collects the last two release signals in order before exiting.
 
-## 端到端与排空
+## End-to-end execution and final drain
 
-单位为 SimX 设备周期。复用等待取四个 GEMM warp 均已到达对应 free barrier、消费者仍未释放的周期数。最终排空等待以相同定义对最后一个或两个槽求和。排空**历时**从四个生产者都到达首个最终 barrier 到最后一个最终 barrier 开启，包含双槽切换 barrier 的间隔。设备总周期是同一次运行的全局值，各核的等待沿各自时间线计算。
+The unit of measurement is SimX device cycles. It represents the number of cycles during which four GEMM warps are waiting, with no one releasing the waiting state. Finally, the waiting time is summed over the last two slots with the same definition. The waiting time for **Duration** starts from when all four producers reach the first final barrier until the last final barrier is opened, including the interval between the two slot switching barriers. The total device cycles are the global values for a single run, and the waiting times for each core are calculated along their respective time lines.
 
-| K | 输出槽 | 设备总周期 | core 0 / 1 复用等待 | core 0 / 1 最终排空等待 | core 0 / 1 排空历时 |
+| K | Output slots | Total device cycles | Reuse wait, cores 0 / 1 | Final drain wait, cores 0 / 1 | Final drain duration, cores 0 / 1 |
 |---:|---:|---:|---:|---:|---:|
 | 64 | 1 | 70,522 | 30,050 / 30,220 | 6,245 / 6,245 | 6,245 / 6,245 |
 | 64 | 2 | 70,541 | 23,198 / 22,920 | 12,427 / 12,427 | 12,519 / 12,519 |
 | 256 | 1 | 136,185 | 657 / 493 | 6,245 / 6,245 | 6,245 / 6,245 |
 | 256 | 2 | 139,426 | 0 / 0 | 6,338 / 6,183 | 6,430 / 6,277 |
 
-K=64 双槽使 core 0 的复用等待减少 6,852 周期，最终排空等待增加 6,182，相当于前者的 90.2%。core 1 分别减少 7,300、增加 6,182（84.7%）。两个核在最终两个槽上都分别阻塞 6,091 和 6,336 周期。core 0 的总周期差可分解为 −6,852 的复用等待、+6,182 的最终排空等待和 +689 的其余周期，合计 +19（+0.027%）。这里的百分比是两个区间差值的比率。
+With K=64 and dual slots, the reuse wait for core 0 is reduced by 6,852 cycles. The final drain wait increases by 6,182 cycles, which is equivalent to 90.2% of the former. For core 1, the wait is reduced by 7,300 cycles and increased by 6,182 cycles (84.7%). Both cores are blocked for 6,091 and 6,336 cycles respectively in both slots. The total difference in cycles for core 0 can be decomposed into -6,852 for reuse wait, +6,182 for final drain wait, and +689 for other cycles, totaling +19 (+0.027%). The percentages here are the ratios of the difference between the two intervals.
 
-K=256 双槽将两个核的复用等待均降为零。core 0 的最终排空等待增加 93 周期，core 1 减少 62 周期，整链增加 3,241 周期（+2.38%）。按 core 0 的 TCU 发射边界拆开，首次发射前增加 315 周期，八个输出各自从首次到末次发射的区间总和增加 3,644，七次 tile 切换减少 574，末次发射后减少 144。区间包含内部等待。时间戳定位了这组差值，无法据此将其全部归因于某一种指令或访存延迟。
+K=256 two-slot configuration reduced the latency for both cores to zero. The final empty waiting time for core 0 increased by 93 cycles, while for core 1 it decreased by 62 cycles. The overall chain latency increased by 3,241 cycles (+2.38%). Breaking down by core 0's TCU firing boundaries, there was an additional 315 cycles before the first firing. The total latency for the eight outputs, from the first to the last firing, increased by 3,644 cycles. Seven tile switches reduced the latency by 574 cycles, and there was a decrease of 144 cycles after the last firing. These intervals include internal waiting times. The timestamps help identify these differences, but it is not possible to attribute them entirely to a specific instruction or memory access delay.
 
-## 每个输出在写槽前等了多久
+## How long did each element wait before writing to the slot?
 
-下表按**正在申请写入的输出**列值。每核的本地序号为 0–7，core 0 对应全局 tile 0,2,…,14，core 1 对应 1,3,…,15。最后一列之后的最终排空已单列在上表。复用等待覆盖到最后一个输出写入之前，因此包含上一轮“最后一次 TCU 发射之后”发生的复用阻塞。
+The table lists **Applying for written output**. Local indices run from 0 to 7 on each core. Core 0 owns global tiles 0,2,…,14, and Core 1 owns 1,3,…,15. Final drain after the last column is listed separately above. The reuse-wait metric extends to the final output write and includes reuse stalls after the preceding tile’s last TCU issue.
 
-| K | 槽数 | 核 | 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 |
+| K | Slots | Core | 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 |
 |---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
 |64|1|0|0|4,437|3,989|4,541|4,057|4,522|3,978|4,526|
 |64|2|0|0|0|2,029|4,423|3,950|4,422|3,949|4,425|
@@ -32,18 +32,18 @@ K=256 双槽将两个核的复用等待均降为零。core 0 的最终排空等�
 |256|1|1|0|0|0|0|0|493|0|0|
 |256|2|1|0|0|0|0|0|0|0|0|
 
-在 K=64，额外的槽允许前两个输出直接发布。消费者仍由一个 warp 按序服务，后半程生产者每块仍等待约四千周期。以与上一轮相同的时间边界观察，core 0 七次切换从 31,950 降至 25,601 周期，最后一次 TCU 发射后至设备完成从 12,516 升至 18,819 周期。两个区间的变化几乎相抵。
+At K=64, the additional slots allow the first two outputs to be released directly. The consumers are still served sequentially by a single warp, while the producers in the latter half still wait for approximately four thousand cycles. Observing at the same time boundary as the previous round, core 0 went through seven transitions, from 31,950 cycles to 25,601 cycles. The time from the last TCU issue to the completion of the task increased from 12,516 cycles to 18,819 cycles. The changes in the two intervals almost offset each other.
 
-## 校验与复现
+## Validation and reproduction
 
-同一观察版本下共八次运行。两个种子结果逐元素通过，配置、固定 K 的 DXA 传输数和有效 WGMMA 运算数一致。单槽二进制哈希、所有阶段计数器及每 tile 的发布、释放、全员到达时间与上一轮记录相符。分析脚本还检查每次复用前上一代已释放、每个 barrier 的参与次数和两个种子的时间结果。
+A total of eight runs were conducted under the same observation version. The results from the two seeds were compared element by element. The configuration, the DXA transmission number with a fixed K, and the effective WGMMA operation count were consistent. The single-tile binary hashing, the counters for all stages, and the release and arrival times for each tile were consistent with the previous round's records. The analysis script also checked the time results from the previous generation before each reuse, the number of participants for each barrier, and the time results from the two seeds.
 
-在已部署的 WSL/Linux 项目环境，从 unified_evaluation 目录运行：
+In the deployed WSL/Linux project environment, run from the unified_evaluation directory:
 
 ```bash
 bash run.sh output_slots /tmp/project20-output-slots
 python3 -B output_slots/analyze.py /tmp/project20-output-slots
 ```
 
-直接审计归档日志可执行 `python3 -B output_slots/analyze.py output_slots/results`。[双槽代码差异](two.patch) · [逐 tile 时间戳](results/tiles.csv) · [两核汇总](results/totals.csv)
+The direct audit of the archived logs can be executed using `python3 -B output_slots/analyze.py output_slots/results`. [two-slot code differences](two.patch) · [Per tile timestamp](results/tiles.csv) · [Two-core Aggregation](results/totals.csv)
 

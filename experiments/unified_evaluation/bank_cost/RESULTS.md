@@ -1,48 +1,48 @@
-# K=256：共享内存 bank 竞争对 TCU 操作数等待的贡献
+# Shared-memory bank contention and TCU operand stalls at K=256
 
-在原双核 SimX 配置、单槽和双槽设备二进制下复测 core 0，固定 seed=1。tile 和 K 步从 0 开始编号。单槽、双槽原始仲裁分别复现 136,185 和 139,426 个整链周期；core 0 全部有用 TCU 发射和操作数未就绪时间戳与上轮相同。以下时间均在指定 tile 或步内测量，以首个有用 TCU 发射到最后一个发射为界，含首尾两拍。
+In the original dual-core SimX configuration, for single-tile and dual-tile devices, the binary re-measurement was performed on core 0, with a fixed seed of 1. The tile and K steps were numbered starting from 0. For single-tile and dual-tile devices, the original arbitration results were re-performed, resulting in 136,185 and 139,426 full chain cycles, respectively. The timestamps of all useful TCU issues and operands on core 0 were the same as the previous round. All times were measured within the specified tile or step range, including the first and last issues.
 
-## 仲裁模型与测量方法
+## Arbitration Model and Measurement Methods
 
-在 Vortex SimX 的 `mem/local_mem.cpp` 中，DXA 是 DMA 客户端 0，TCU tile buffer 是客户端 1。原始仲裁每拍至多服务一个客户端，DXA 优先。32 个 bank 各为 4 字节字宽，128 字节一行，DMA 可通过两条 64 字节通道访问。对 DXA 按地址与有效写字节反推实际写到的 bank，对 TCU 按每条实际请求的 64 字节地址区间求 bank 并集。另保留 SimX 原有的“DMA 读对 LSU 占用整行”规则。
+In Vortex SimX's `mem/local_mem.cpp` mode, DXA refers to Client 0, while TCU tile buffer refers to Client 1. In original arbitration mode, up to one client can be served per round. DXA is given priority. The 32 banks are each 4 bytes in width. There are 128 bytes per line. DMA can access these banks through two channels, each capable of handling 64 bytes of data. For DXA, reverse-engineer the actual bank address from the written bytes to determine the exact bank where the data is stored. For TCU, calculate the union of all possible banks based on the 64-byte address ranges requested by each device. The original rule of “DMA reads occupy an entire line on the LSU” remains unchanged for SimX.
 
-在 LocalMem 仲裁入口逐拍记录两个客户端队首的有效 bank 掩码、获准和等待。被挂起的行请求每拍仍然有效，因此“请求周期”可大于最终获准的行请求数。被同一笔行请求覆盖的多个 bank 不重复累计成设备周期。这里的“同 bank”可以来自不同地址行。
+At the LocalMem arbitration entry, each frame records the valid bank masks, approvals, and waits of the two client leaders. The suspended row requests remain valid for each frame, so the "request cycle" can be greater than the number of row requests that are ultimately approved. Multiple banks covered by the same row request are not accumulated into the device cycle. Here, "the same bank" can come from different address rows.
 
-在每个槽配置下分别从 tile 8、tile 10 及 tile 10 步 7 的首次发射触发两项干预，只改 core 0。模式 1 允许读写 bank 掩码无交集时同拍获准，模式 2 允许即使有交集也同拍获准，按 DXA 先写、TCU 后读更新同一份 RAM，保留读返回和 LSU 占用逻辑。模拟器从触发时刻起启用规则，统计截至指定窗口结束。每个窗口从独立的原始执行开始。14 次运行全部通过数值、tile 放置、有效 WGMMA 和 DXA 传输数量检查；每次干预前的请求/授权、TCU 发射和未就绪事件均与同槽基线逐项一致。干预结果用于估计该模拟器中移除资源竞争的影响，未建模增加读端口带来的硬件面积或频率成本。
+In each slot configuration, two interventions were triggered at the first launch from tile 8, tile 10, and step 7 of tile 10, targeting only core 0. Mode 1 allows simultaneous access when the bank masks do not intersect, while Mode 2 allows simultaneous access even when they intersect. Updates to the same RAM are performed in the order of DXA writing first and TCU reading later, while the logic of read returns and LSU occupancy is preserved. The simulator enforces the rules from the trigger moment, and statistics are collected until the specified window ends. Each window starts with an independent original execution. All 14 runs passed the checks for numerical values, tile placement, valid WGMMA, and the number of DXA transmissions. The requests/authorizations before each intervention, TCU issues, and unready events were consistent with the baseline for the same slot. The intervention results are used to estimate the impact of removing resource competition in the simulator. No hardware area or frequency cost increase due to the added read ports is modeled.
 
-## Tile 10，第 7 个 K 步
+## Tile 10, the 7th K-step
 
-| 配置 | 步内跨度 | DXA 获准周期 | TCU 队首请求周期 | TCU 获准周期 | TCU 因 DXA 等待 | 无有效发射且操作数未就绪 |
+| Configuration | Within-step span | DXA grant cycles | Cycles with a TCU request at queue head | TCU grant cycles | TCU cycles waiting for DXA | No valid issue and operands unavailable |
 |---|---:|---:|---:|---:|---:|---:|
-| 单槽，原始 | 66 | 0 | 9 | 9 | 0 | 27 |
-| 双槽，原始 | 722 | 534 | 548 | 34 | 514 | 616 |
-| 双槽，仅允许 bank 不重叠时并发 | 722 | 534 | 548 | 34 | 514 | 616 |
-| 双槽，允许重叠 bank 同拍读写 | 210 | 162 | 34 | 34 | 0 | 102 |
+| Single slot, original | 66 | 0 | 9 | 9 | 0 | 27 |
+| Dual slots, original | 722 | 534 | 548 | 34 | 514 | 616 |
+| Dual slots, allowing concurrency only when the banks do not overlap | 722 | 534 | 548 | 34 | 514 | 616 |
+| Dual slots, allowing overlapping banks for simultaneous read and write operations | 210 | 162 | 34 | 34 | 0 | 102 |
 
-双槽的 514 个拒绝周期全部同时满足三个条件：TCU 行读已在队首，DXA 获准写入其中至少一个 bank，且当拍 core 0 无有用 WGMMA 发射并观察到操作数未就绪。以首发为第 0 拍，第 75–581 拍连续被拒 507 次，其余 7 次分散在更早的拍。34 次 TCU 授权在两种干预下均可核对。单槽在相同语义步内没有 DXA 行写，放宽规则后仍为 66/27 周期。
+The 514 rejected cycles in the two-slot configuration all met three conditions simultaneously: the TCU row read was at the head of the queue, the DXA was allowed to write to at least one bank, and when core 0 had no useful WGMMA issues and the operation data was not ready. The first attempt was the 0th cycle, followed by 507 consecutive rejections from cycles 75 to 581, with the remaining 7 rejections occurring earlier in the cycles. 34 TCU authorizations could be verified under both intervention scenarios. In the single-slot configuration, there were no DXA row writes within the same semantic step; the number of cycles remained 66/27 after relaxing the rules.
 
-在这一步，TCU 所有队首读覆盖 32 个 bank。双槽原始仲裁中各 bank 直接被 DXA 写命中的拒绝周期在 16–20 之间；其中 bank 24–31 各 20 拍。整笔行读等待，故各 bank 都有 514 个被挂起的请求周期。多个 bank 可在同拍被 DXA 命中。规则只放宽无交集情况时，所有三个目标窗口都未观察到并发授权或时间收益。
+In this step, all team leaders of the TCU read coverage covers 32 banks. The number of rejection cycles in each bank directly hit by the DXA in the dual-trough original arbitration is between 16 and 20; specifically, banks 24–31 each have 20 rejection cycles. There is a wait for the entire line read, so each bank has 514 suspended request cycles. Multiple banks can be hit by the DXA in the same cycle. The rules only relax when there is no intersection situation, and no concurrency authorization or time gain was observed in all three target windows.
 
-允许重叠读写后，额外的未就绪时间从 589 减至 75 周期，因此该竞争解释了 514/589 = **87.3%**；若以双槽本身 616 个未就绪周期为分母，为 **83.4%**。步内跨度的额外 656 周期消掉 512，约 **78.0%**。其余未就绪周期仍含 TCU 自身补充、响应及 warp 发射时序的影响，当前实验未继续细分。
+Allowing overlapping reads and writes reduces excess operand-unready time from 589 to 75 cycles. Bank contention accounts for 514/589 = **87.3%** of that excess, or **83.4%** of all 616 unready cycles in the two-slot run. Of the 656 additional cycles in the step, 512 (**78.0%**) disappear. The remaining wait includes TCU refill, response and warp issue timing; this study does not separate those effects.
 
-## Tile 窗口
+## Tile Window
 
-额外复测了允许同 bank 读写后的剩余等待。在上一轮已确认的无有效发射且操作数未就绪周期内，按实际等待的 warp 取 ready 位的并集。单槽 27 拍中仅 B 缓冲未就绪占 22 拍，B 未就绪并伴随所需 B 行键不一致占 5 拍；双槽 102 拍中两类分别占 27、75 拍。剩余差值 75 拍可分成 +5 和 +70，两组均没有出现 A 缓冲未就绪。这是每拍的状态归属，B 行键差异与 B 填充可同时发生。两次跟踪剔除新增观察事件后与原始记录逐条相同。[复核数据](closeout/residual.csv)。复现时从 unified_evaluation 运行 `bash run.sh bank_close /tmp/project20-bank-close`。
+After enabling same-bank reads and writes, we examined cycles with no valid issue and unavailable operands. We took the union of ready bits for the warps actually waiting. For one slot, 22 of 27 cycles had only B unavailable, and 5 also had a mismatch in the required B row key. For two slots those counts were 27 and 75 out of 102. The 75-cycle excess therefore splits into +5 and +70. A was ready throughout. A B row-key mismatch and B refill may coincide. Removing the added observer events reproduced the original traces event for event. [Residual counts](closeout/residual.csv). From unified_evaluation, run `bash run.sh bank_close /tmp/project20-bank-close`.
 
-下列括号中是各 K 步首末有效发射之间的“全核无有用发射且操作数未就绪”周期之和，和上一轮口径一致。
+The sum of the cycles of “no useful issues and unready operands” at the beginning and end of each K-step issue is shown in parentheses. This value is consistent with the previous round's parameters.
 
-| 窗口 | 单槽原始 | 双槽原始 | 单槽允许重叠同拍读写 | 双槽允许重叠同拍读写 | 双槽额外跨度：原始 → 放宽 |
+| Window | Original, one slot | Original, two slots | Same-cycle reads/writes allowed, one slot | Same-cycle reads/writes allowed, two slots | Excess two-slot span: original → relaxed |
 |---|---:|---:|---:|---:|---:|
 | tile 8 | 14,005 (1,037) | 16,201 (6,229) | 12,450 (1,593) | 12,638 (1,713) | 2,196 → 188 |
 | tile 10 | 13,129 (1,179) | 14,782 (7,610) | 10,282 (1,710) | 10,429 (1,629) | 1,653 → 147 |
 
-这两块的额外跨度分别缩小 2,008 和 1,506 周期（91.4%、91.1%）。原始双槽中，tile 8 有 4,659 个 TCU 行读被 DXA 拒绝周期，其中 4,651 拍与步内未就绪且无发射重合；tile 10 分别为 7,225 和 6,212。整 tile 放宽仲裁会改变之后的 warp 发射顺序及步间空隙，因此同拍计数和干预前后总用时之差不必相等。不同触发窗口的结果也不能相加推算整链加速。
+These two additional spans have reduced cycles by 2,008 and 1,506 respectively (91.4%, 91.1%). In the original dual-tile configuration, tile 8 had 4,659 TCU rows where read operations were rejected by DXA. Among these, 4,651 instances were due to in-progress operations and no issue overlap. For tile 10, these numbers were 7,225 and 6,212 respectively. Relaxing the arbitration for an entire tile will change the warp issue order and the inter-tile gaps. Therefore, the differences in the number of operations and the total time before and after intervention do not have to be equal. The results from different trigger windows cannot be added together to calculate the overall acceleration of the chain.
 
-[逐 bank 统计](results/banks.csv) · [分窗口计数](results/summary.csv) · [焦点步逐周期图](results/focus_banks.png)。CSV 的 mode 0/1/2 依次对应原始、仅无交集并发和允许有交集并发。
+[Bank-by-bank statistics](results/banks.csv)  ·  [Window Count](results/summary.csv)  ·  [Focused Step-by-Step Cycle Chart](results/focus_banks.png) . The CSV format has modes 0/1/2, which correspond to original, no intersecting concurrency, and allowed intersecting concurrency, respectively.
 
-## 复现
+## Reproduction
 
-从 unified_evaluation 目录、已配置的 WSL/Linux 项目环境运行。若尚未构建上一轮的两份设备程序，先执行 `bash run.sh step_cost /tmp/project20-step-cost`。此次会复用并检查这两份二进制的 SHA-256。
+It can be run using the unified_evaluation directory, along with the configured WSL/Linux environment. If the two device programs from the previous round have not yet been created, please execute `bash run.sh step_cost /tmp/project20-step-cost` first. In this process, both sets of binary SHA-256 hashes will be reused and verified again.
 
 ```bash
 bash run.sh bank_cost /tmp/project20-bank-cost
@@ -50,5 +50,5 @@ python3 -B bank_cost/analyze.py /tmp/project20-bank-cost
 python3 -B bank_cost/plot.py /tmp/project20-bank-cost
 ```
 
-要审计归档数据，将后两条命令的目录换成 `bank_cost/results`。每个压缩事件文件含 core 0 全程记录：bank_dx 为获准 DXA 与同时在队首的 TCU 掩码，bank_tc 为获准 TCU 掩码，两者使用十六进制；issue/wait 记录 TCU 发射和未就绪事件的 warp ID。掩码位号等于 bank 号。
+To audit the archived data, replace the directories of the last two commands with `bank_cost/results`. Each compressed event file contains a full record of core 0: bank_dx is the approved DXA and the TCU mask that is also at the head of the queue, bank_tc is the approved TCU mask, both in hexadecimal; issue/wait records the warp ID of TCU issues and unready events. The mask bit number equals the bank number.
 
