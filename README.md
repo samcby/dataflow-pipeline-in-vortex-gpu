@@ -4,6 +4,19 @@ This repository contains our SimX and RTL experiments on load–GEMM–ReLU pipe
 
 **CS 254A · Project 20 · Bingyu Chen and Yaxin Wang.** [Final report (4-page PDF)](docs/final_report/Project20_Final_Report.pdf) · [LaTeX source](docs/final_report/Project20_Final_Report.tex) · [Reproduction instructions](#reproduce)
 
+## Repository layout
+
+| Directory | What you'll find |
+| --- | --- |
+| [archive/](archive/) | Raw logs, traces, binaries, and source snapshots from earlier runs, plus early WGMMA disassembly. |
+| [docs/](docs/) | The final report, proposal, checkpoint, multi-GEMM comparisons, and instructions for running individual studies. |
+| [experiments/](experiments/) | Kernel and host code, Vortex patches, run scripts, and analyses organized by study. Two-core studies also keep their logs and CSVs here. |
+| [licenses/](licenses/) | The Apache 2.0 license for upstream Vortex. |
+| [results/](results/) | Structured records from the earlier single-core studies, including run configurations, output hashes, and hardware counters. |
+| [scripts/](scripts/) | Shared utilities for setting up Vortex, installing the experiment applications, and locating build and output directories. |
+
+The root-level [reproduce.py](reproduce.py) script replays the archived single-core studies or reruns the cost study. See [Reproduce](#reproduce) for commands.
+
 ## Results at a glance
 
 ### When does pipelining pay off?
@@ -41,16 +54,6 @@ Timing SimX favored the per-tile cross-core program by 0.33% at 96 tiles and 0.9
 The three-stage design used 3.33% fewer cycles than the two-stage pipeline in the selected 16-warp case. In the matched 8-warp capacity control, adding the idle warp lowers the average number of resident complete compute groups from about 1.99 to 1.00. Increasing unused shared-memory reservation from 6 to 14 KiB leaves cycles unchanged in the two tested configurations. Actual three-stage C exchange adds 128 KiB of shared-memory stores and 128 KiB of loads. The cost study contains **90 numerically checked runs, 87 formal measurement rows, and 20 timing traces**. [Cost study report](experiments/cost_attribution/RESULTS.md) · [CSV](experiments/cost_attribution/measurements.csv) · [Details](experiments/cost_attribution/analysis.json)
 
 The configuration selector was also checked on held-out shapes. The v2-TK policy was within 5% of the fastest point in the measured candidate grid for all 12 shape/warp configurations in the v2 study. [Policy v2 report](experiments/policy_v2/RESULTS.md)
-
-## Repository layout
-
-| Path | Contents |
-| --- | --- |
-| [experiments/](experiments/) | Kernel and host code, runners and reports. Two-core studies keep their logs and CSVs in their own results directories, including the [long-stream RTL logs](experiments/kmu_placement/rtl/long_heavy56/results/rtl/). |
-| [results/](results/) | Earlier single-core study records with command lines, configurations, hashes, and counters |
-| [archive/logs/](archive/logs/) | Earlier study logs, traces, binaries, and source snapshots by run date |
-| [scripts/](scripts/) | Vortex setup, application installation, and shared paths |
-| [docs/](docs/) | Final report, proposal and checkpoint (PDF and LaTeX), WSL notebook, and individual run instructions |
 
 ## Experiment files
 
