@@ -1,8 +1,16 @@
-# Vortex Dataflow Pipelines · CS 254A Project 20
+# Dataflow Pipeline in Vortex GPU
 
 This repository contains our SimX and RTL experiments on load–GEMM–ReLU pipelines in Vortex v3.0. We compare separate kernels, ordinary fusion, warp specialization within a core, and a producer–consumer queue between two cores. The archive includes kernel and host sources, Vortex patches, build and measurement scripts, and the logs behind the reported results.
 
+**CS 254A · Project 20 · Bingyu Chen and Yaxin Wang.** [Final report (4-page PDF)](docs/final_report/Project20_Final_Report.pdf) · [LaTeX source](docs/final_report/Project20_Final_Report.tex) · [Reproduction instructions](#reproduce)
+
 ## Results at a glance
+
+### When does pipelining pay off?
+
+- **Within a core.** On 16 tiles with plain ReLU, the warp-specialized pipeline took 27.72% more SimX cycles than fusion at K = 64 and 19.37% fewer at K = 256. Across seven tile transitions on core 0, the cycles during which all four GEMM warps waited for the output slot fell from 25,524 to 657. [Handoff measurements](experiments/unified_evaluation/handoff/RESULTS.md)
+- **Between cores.** At 128 tiles, adding 48, 56, or 64 dependent FMAs per output element changed cross-core cycles relative to fusion by +4.62%, −0.95%, and +4.37% in SimX. At 56 FMAs the same program took 7.19× the fusion cycles on RTL. [Stage-balance sweep](experiments/unified_evaluation/tile_stream/fma_sensitivity/RESULTS.md) · [Matched RTL replay](experiments/kmu_placement/rtl/long_heavy56/legacy/README.md)
+- **Reducing handoff cost.** Batching both publish and acknowledgment reduced RTL cycles by 35.05% relative to the original cross-core protocol on a light eight-tile workload. On the heavier eight-tile workload, four consumer warps were fastest among two, four, and eight. [Protocol controls](experiments/kmu_placement/rtl/factorial_queue_eight/README.md) · [Warp-count sweep](experiments/kmu_placement/rtl/eight_heavy56_w2/README.md)
 
 ### Two independent projections and a two-layer MLP
 
@@ -19,7 +27,7 @@ The long-stream study covers **26 RTL launches and 26 matching timing SimX launc
 | Paired publish and acknowledge | 128 | 4 | 2,574,761 | 9,552,147 | 3.71× |
 | Paired publish and acknowledge | 128 | 8 | 2,574,761 | 14,552,219 | 5.65× |
 
-Timing SimX favored the per-tile cross-core program by 0.33% at 96 tiles and 0.95% at 128. RTL favored ordinary fusion at both lengths. At 128 tiles, 99.88% of the RTL cycle difference fell in L2 scan windows. With paired handoffs, four consumer warps gave the fastest cross-core result at every tested length from 8 to 128 tiles. [Original-image replay](experiments/kmu_placement/rtl/long_heavy56/legacy/README.md) · [Four-mapping evaluation](experiments/unified_evaluation/RESULTS.md)
+Timing SimX favored the per-tile cross-core program by 0.33% at 96 tiles and 0.95% at 128. RTL favored ordinary fusion at both lengths. At 128 tiles, L2 banks were scanning during 85.99% of the cross-core RTL run. With paired handoffs, four consumer warps gave the fastest cross-core result at every tested length from 8 to 128 tiles. [Original-image replay](experiments/kmu_placement/rtl/long_heavy56/legacy/README.md) · [Four-mapping evaluation](experiments/unified_evaluation/RESULTS.md)
 
 ### Single-core SimX comparisons
 
@@ -42,7 +50,7 @@ The configuration selector was also checked on held-out shapes. The v2-TK policy
 | [results/](results/) | Earlier single-core study records with command lines, configurations, hashes, and counters |
 | [archive/logs/](archive/logs/) | Earlier study logs, traces, binaries, and source snapshots by run date |
 | [scripts/](scripts/) | Vortex setup, application installation, and shared paths |
-| [docs/](docs/) | Public proposal and checkpoint (PDF and LaTeX), WSL notebook, and individual run instructions |
+| [docs/](docs/) | Final report, proposal and checkpoint (PDF and LaTeX), WSL notebook, and individual run instructions |
 
 ## Experiment files
 
@@ -69,9 +77,24 @@ The single-core trace runner generates its C++ observer from the pinned Vortex s
 Clone the repository once and run the commands below from its root.
 
 ```bash
-git clone https://github.com/samcby/cs254a-project20-vortex.git
-cd cs254a-project20-vortex
+git clone https://github.com/samcby/dataflow-pipeline-in-vortex-gpu.git
+cd dataflow-pipeline-in-vortex-gpu
 ```
+
+### Regenerate the four-mapping comparisons
+
+The final report pins experimental data to commit `5336560`. The report PDF itself is available on `main`. From the pinned checkout, Python 3.10+ can regenerate the plain-ReLU, dual-projection, and two-layer MLP summaries from their archived logs.
+
+```bash
+git checkout --detach 5336560
+u=experiments/unified_evaluation
+python3 "$u/summarize.py" "$u/results"
+python3 experiments/four_mapping_projection/summarize.py
+python3 experiments/four_mapping_chain/summarize.py
+git diff --exit-code -- '*.csv'
+```
+
+Expected results include 136,185 intra-core SimX cycles for plain ReLU at K = 256 and 806,301 cross-core RTL cycles for the eight-tile MLP at first-layer width 192. The CSV check exits successfully with an empty diff.
 
 ### Verify the two-core long-stream results
 
