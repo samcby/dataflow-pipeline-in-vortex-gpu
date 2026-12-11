@@ -1,6 +1,11 @@
 \documentclass[11pt,letterpaper]{article}
 \usepackage[letterpaper,left=.82in,right=.82in,top=.70in,bottom=.72in]{geometry}
 \usepackage[T1]{fontenc}
+\usepackage{caption}
+\captionsetup{hypcap=false,font={footnotesize,sf},labelfont=bf,labelsep=period,
+  justification=raggedright,singlelinecheck=false,skip=3pt}
+\captionsetup[table]{position=top}
+\captionsetup[figure]{position=bottom}
 \usepackage{lmodern,booktabs,graphicx,tikz,amsmath,upquote}
 \input{glyphtounicode}\pdfgentounicode=1
 \usetikzlibrary{arrows.meta,positioning}
@@ -13,7 +18,8 @@
 \setlength{\parindent}{0pt}\setlength{\parskip}{4pt}
 \setlength{\emergencystretch}{1em}
 \newcommand{\sect}[2]{\par\addvspace{8pt}{\large\bfseries #1\quad #2\par}\vspace{1pt}}
-\newcommand{\captext}[2]{\par{\small\textbf{#1.} #2\par}}
+\newcommand{\figcap}[2]{{\captionof{figure}{#2}\label{fig:#1}}}
+\newcommand{\tabcap}[2]{{\captionof{table}{#2}\label{tab:#1}}}
 \newcommand{\term}[1]{\textbf{#1.}\ }
 \newcommand{\giturl}{https://github.com/samcby/dataflow-pipeline-in-vortex-gpu}
 \newcommand{\repolink}[2]{\href{https://github.com/samcby/dataflow-pipeline-in-vortex-gpu/blob/5336560e59deb56716939bcda0a5035c4cdf80c8/#1}{#2}}
@@ -34,7 +40,7 @@ We ask when this overlap reduces \emph{end-to-end device cycles} relative to ord
 \sect{2}{Implementation details}
 \term{Tile and machine} The RV32 configuration has two cores in one cluster, eight warp slots per core, 32 lanes per warp, and four-way issue. Each core can move input slices into shared memory with the asynchronous data mover (DXA) and issue warp-group matrix multiplications to its tensor compute unit (TCU). The cores share a 1\,MiB write-back L2; private data caches and L3 are disabled. A $64\times32$ output tile contains 2,048 FP32 values (8\,KiB). Each GEMM multiplies FP16 operands and accumulates in FP32.
 
-\begin{center}
+\par\addvspace{4pt}\noindent\begin{minipage}{\linewidth}\centering
 \begin{tikzpicture}[x=1cm,y=1cm]
 \foreach \y/\lab in {0/{A1\ \ Separate},-1.13/{A2\ \ Fusion},-2.26/{A3\ \ Intra-core}}{
 \node[anchor=west,font=\small\bfseries] at (0,\y){\lab};}
@@ -44,17 +50,17 @@ We ask when this overlap reduces \emph{end-to-end device cycles} relative to ord
 \node[block,minimum width=3.55cm] (c) at (13.2,\y){\c};
 \draw[arr] (a)--(b); \draw[arr] (b)--(c);}
 \end{tikzpicture}
-\end{center}
-\captext{Figure 1}{Three mappings distribute output tiles across both cores. The GEMM-to-ReLU edge carries $C$ through global memory in A1, registers in A2, and one shared-memory slot per core in A3.}
+\figcap{local}{Local tile mappings. Each core processes its own tiles. GEMM passes $C$ to ReLU through global memory (A1), registers (A2), or a shared-memory slot (A3).}
+\end{minipage}\par\addvspace{5pt}
 
-\term{Baselines} Arch~1 launches separate input-packing, GEMM, and activation kernels. Arch~2 launches one cooperative thread array (CTA) per core. W0, one of four compute warps, issues DXA prefetches into alternating input buffers. The same four warps accumulate $C$, apply ReLU in registers, and store $Y$. This baseline already overlaps loading one $K$ slice with multiplying the preceding slice.
+\term{Baselines} In Figure~\ref{fig:local}, Arch~1 launches separate input-packing, GEMM, and activation kernels. Arch~2 launches one cooperative thread array (CTA) per core. W0, one of four compute warps, issues DXA prefetches into alternating input buffers. The same four warps accumulate $C$, apply ReLU in registers, and store $Y$. This baseline already overlaps loading one $K$ slice with multiplying the preceding slice.
 
 \term{Warp specialization} Arch~3 dedicates W4 to loading and W5 to activation. W0--W3 can start the next tile's GEMM while W5 reads the preceding tile's $C$. Input barriers protect $A/B$ slices until all GEMM reads finish. W5 can read $C$ after all four GEMM warps finish their stores and synchronize. It releases the slot after its final use of $C$ and issue of the output stores. Thus a late consumer can stall all four GEMM warps even when the next input is ready.
 \newpage
 
-\term{Explicit placement and inter-core communication} Arch~4 launches two persistent CTAs. We extended the kernel management unit (KMU) in SimX and RTL with a one-launch placement register. It directs the producer to core~0 and the consumer to core~1; a stalled CTA waits for its assigned core. Directed RTL tests exercised default routing, explicit placement, and backpressure. For plain ReLU, only the producer uses its TCU. Kitsune also supports heterogeneous CTA co-residency; our implementation evaluates fixed stage-to-core placement.
+\term{Explicit placement and inter-core communication} Arch~4 launches two persistent CTAs. We extended the kernel management unit (KMU) in SimX and RTL with a one-launch placement register. It directs the producer to core~0 and the consumer to core~1 (Figure~\ref{fig:placement}); a stalled CTA waits for its assigned core. Directed RTL tests exercised default routing, explicit placement, and backpressure. For plain ReLU, only the producer uses its TCU. Kitsune also supports heterogeneous CTA co-residency; our implementation evaluates fixed stage-to-core placement.
 
-\begin{center}
+\par\addvspace{4pt}\noindent\begin{minipage}{\linewidth}\centering
 \begin{tikzpicture}[x=1cm,y=1cm]
 \node[block,minimum width=5.60cm] (k) at (7.6,1.22){KMU: place producer and consumer CTAs};
 \node[block,minimum width=4cm] (a) at (2.3,-.20){Core 0: producer\\DXA $\to$ GEMM on TCU};
@@ -66,103 +72,150 @@ We ask when this overlap reduces \emph{end-to-end device cycles} relative to ord
 \draw[arr] (b.south) -- ++(0,-.38) -| (a.south);
 \node[fill=white,font=\scriptsize] at (7.6,-0.99){ACK releases the slot for reuse};
 \end{tikzpicture}
-\end{center}
-\captext{Figure 2}{Fixed two-core placement. Each slot holds a completed FP32 tile in a software-managed global-memory queue accessed through L2. Dashed edges indicate scheduling.}
+\figcap{placement}{Fixed two-core placement. Each slot holds a completed FP32 tile in a software-managed global-memory queue accessed through L2. Dashed arrows show CTA placement.}
+\end{minipage}\par\addvspace{5pt}
 
 \term{Queue protocol} Tile $t$ uses slot $t\bmod 2$. The producer waits for the previous acknowledgment before reusing the slot, writes $C$, fences, and publishes READY with sequence $t+1$. The consumer waits for that sequence, fences before reading, and acknowledges after use. The batched variant writes two tiles before the release round and similarly groups acknowledgments. Both tiles retain their sequence numbers. This reduces release rounds per participating warp from two to one per pair.
 
 \term{Method} We vary the GEMM reduction dimension $K$, stream length (8--128 tiles), and activation work ($R$ dependent FMAs per output element after ReLU). A matched fusion baseline performs the same arithmetic. Outputs are checked elementwise against a CPU reference. RTL timing extends from device launch to idle, including final drain. Control, scheduling, synchronization, and caches run in Verilated RTL; floating-point arithmetic and tensor dot products use DPI models.
 
 
-\term{Experimental design} The single-core controls vary CTA count and warp capacity. The unified two-core experiment assigns one persistent CTA per core to Arch~2 and Arch~3. The occupancy control therefore measures a separate constraint.
+\term{Experimental design} Table~\ref{tab:design} summarizes the controls. The single-core controls vary CTA count and warp capacity. The unified two-core experiment assigns one persistent CTA per core to Arch~2 and Arch~3. The occupancy control therefore measures a separate constraint.
 
-\begin{center}\small\renewcommand{\arraystretch}{1.20}
-\begin{tabular}{@{}p{.23\linewidth}p{.70\linewidth}@{}}\toprule
+\par\addvspace{4pt}\noindent\begin{minipage}{\linewidth}
+\tabcap{design}{Experimental controls and measurements for each study.}
+\small\renewcommand{\arraystretch}{1.16}
+\begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}p{.23\linewidth}p{.73\linewidth}@{}}\toprule
 Study & Controlled comparison and observation \\\midrule
 Single-core mapping & Vary 8/16 hardware warp slots, persistent CTAs, activation warps, unrolling, and output depth. Add an idle warp or reserve extra shared memory separately. Test the frozen configuration selector on 12 held-out shape/warp pairs.\\
 Overlap and balance & Count same-core DXA activity during effective TCU issue; trace release of each output slot. The two-core activation-intensity sweep comprises 384 runs. A finer sweep tests 17 stream lengths, 64--128 tiles in steps of four.\\
 RTL diagnosis & Keep program image, inputs and placement fixed across backends. A zero-payload queue isolates READY/ACK and fences; the full workload records cycles with any L2 bank scanning. A $2\times2$ factorial control varies publish and ACK independently.\\
 Multi-GEMM & Compare all four mappings on two independent 32-column projections and a dependent two-layer MLP. Vary input width and stream length in 92 SimX runs; 16 RTL runs check four matched eight-tile cases.\\\bottomrule
-\end{tabular}\end{center}
+\end{tabular*}\end{minipage}\par\addvspace{4pt}
 
-\term{Timing and validation} Each protocol is normalized to fusion in its own binary. RTL records device launch to idle; Table~1 includes inter-launch gaps. Core IDs, tile counts, queue sequences and output hashes validate the mapping. Simultaneous scans by multiple L2 banks count as one cycle.
+\term{Timing and validation} Each protocol is normalized to fusion in its own binary. RTL records device launch to idle; Table~\ref{tab:multi} includes inter-launch gaps. Core IDs, tile counts, queue sequences and output hashes validate the mapping. Simultaneous scans by multiple L2 banks count as one cycle.
 \newpage
 \sect{3}{Evaluation and results}
-\begingroup\small\setlength{\parskip}{3pt}
-\term{Specialization and GEMM depth} With plain ReLU and 16 tiles, fusion is $1.89\times$ faster than separate kernels at $K=64$. Intra-core uses 27.72\% more cycles than fusion at $K=64$ and 19.37\% fewer at $K=256$ (Fig.~3a). At $K=256$, DXA was busy during 39.55\% of intra-core TCU-issue core-cycles versus 31.46\% for fusion. Across seven core-0 transitions, all four GEMM warps waited for an output slot for 25,524 cycles at $K=64$ and only 657 at $K=256$.
-\begin{center}
-\begin{tikzpicture}[x=1cm,y=1cm,font=\scriptsize]
-\begin{scope}
-\node[anchor=west,font=\small\bfseries] at (0,2.95){(a) Plain ReLU, timing SimX};
-\node[anchor=west] at (0,2.53){Cycles relative to fusion};
-\draw[->] (.65,0)--(.65,2.32);
-\foreach \t in {0,1,2}{\draw[gray!40] (.65,\t*.89)--(7.18,\t*.89); \node[left] at (.65,\t*.89){\t};}
-\foreach \x/\lo/\hi/\lab in {1.55/1.89/1.77/Sep.,3.1/1/1/Fusion,4.65/1.28/.81/Intra,6.2/2.29/1.90/Cross}{
-\fill[mid!47] (\x-.37,0) rectangle (\x-.01,.89*\lo);
-\fill[ink] (\x+.03,0) rectangle (\x+.39,.89*\hi);
-\node[below] at (\x,0){\lab};}
-\fill[mid!47] (4.0,2.48) rectangle ++(.16,.12);\node[right] at (4.2,2.55){$K=64$};
-\fill[ink] (5.53,2.48) rectangle ++(.16,.12);\node[right] at (5.72,2.55){256};
-\end{scope}
-\begin{scope}[xshift=8.4cm]
-\node[anchor=west,font=\small\bfseries] at (0,2.95){(b) Batched handoff, Verilated RTL};
-\node[anchor=west] at (0,2.53){Device cycles (millions)};
-\draw[->] (.48,0)--(.48,2.28);
-\foreach \t in {0,8,16}{\draw[gray!40] (.48,\t*.132)--(6.07,\t*.132); \node[left] at (.48,\t*.132){\t};}
-\foreach \x in {8,64,128}{\node[below] at (.52+\x*.040,0){\x};}
-\node[below] at (3.46,-.27){Output tiles};
-\foreach \pts/\name/\clr in {{(8,.165)(16,.324)(32,.640)(64,1.286)(96,1.931)(128,2.575)}/Fusion/black,{(8,.628)(16,1.215)(32,2.406)(64,4.788)(96,7.171)(128,9.552)}/4W/ink,{(8,.927)(16,1.837)(32,3.653)(64,7.286)(96,10.919)(128,14.552)}/8W/mid}{
-\begin{scope}[shift={(.52,0)},x=.040cm,y=.132cm]
-\draw[\clr,thick] plot[mark=*,mark size=.8pt] coordinates {\pts} node[right,font=\scriptsize]{\name};
-\end{scope}}
-\end{scope}
+\begingroup
+\small\setlength{\parskip}{2pt}\renewcommand{\arraystretch}{.95}\setlength{\aboverulesep}{1pt}\setlength{\belowrulesep}{1.8pt}
+\newcommand{\resulthead}[1]{\par\addvspace{5pt}{\normalsize\bfseries #1\par}\nobreak}
+\newcommand{\pairtable}[1]{\begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}#1@{}}}
+\newcommand{\closetable}{\end{tabular*}}
+\newcommand{\panelnote}[1]{\par{\raggedright\footnotesize #1\par}}
+\resulthead{1. A longer GEMM lets intra-core specialization pay off}
+\begin{minipage}[t]{.485\linewidth}\setlength{\parskip}{1pt}
+\panelnote{SimX cycles / same-$K$ fusion cycles}
+\begin{tikzpicture}[x=1pt,y=1pt,font=\scriptsize]
+\foreach \t in {0,1,2}{\draw[gray!32] (12,\t*29)--(224,\t*29);\node[left] at (12,\t*29){\t};}
+\foreach \x/\a/\b/\lab in {42/1.89/1.77/Separate,92/1/1/Fusion,142/1.28/0.81/Intra-core,195/2.29/1.90/Cross-core}{
+\fill[mid!52] (\x-15,0) rectangle (\x-1,\a*29);
+\fill[ink] (\x+1,0) rectangle (\x+15,\b*29);
+\node[above,inner sep=.8pt,font=\tiny] at (\x-8,\a*29){\a};\node[above,inner sep=.8pt,font=\tiny] at (\x+8,\b*29){\b};\node[below] at (\x,0){\lab};}
+\fill[mid!52] (28,73) rectangle ++(7,5);\node[right] at (36,76){$K=64$};
+\fill[ink] (88,73) rectangle ++(7,5);\node[right] at (96,76){$K=256$};
 \end{tikzpicture}
-\end{center}
-\captext{Figure 3}{(a) SimX cycles divided by same-$K$ fusion cycles. (b) Total RTL cycles with batched publish/ACK and $R=56$. The slope measures the extra cycles incurred as the stream grows.}
+\figcap{relu}{Four mappings on 16 plain-ReLU tiles.}
+\end{minipage}\hfill
+\begin{minipage}[t]{.485\linewidth}\setlength{\parskip}{1pt}
+\tabcap{depth}{Intra-core overlap and slot waits in SimX.}
+{\footnotesize\pairtable{lrr}\toprule
+SimX measurement & $K=64$ & $K=256$\\\midrule
+Intra-core cycles vs.\ fusion & $+27.72\%$ & $\mathbf{-19.37\%}$\\
+DXA overlap, fusion & 30.14\% & 31.46\%\\
+DXA overlap, intra-core & 33.62\% & 39.55\%\\
+Output-slot wait (cycles) & 25,524 & 657\\\bottomrule\closetable}
+\panelnote{Overlap measures DXA activity during effective TCU issue. Wait counts cycles when all four GEMM warps stalled across seven core-0 tile transitions.}
+\end{minipage}
 
-\term{Single-core controls} At $K=64$ with 16 warp slots and two CTAs, the three-stage kernel took 80,423 cycles; delaying cross-tile overlap raised it to 95,761. At $K=256$ with eight slots, adding an idle fifth warp to a four-warp CTA reduced resident compute groups from 1.99 to 1.00 and raised cycles from 248,911 to 357,772 with four CTAs. With one CTA the change was under 0.1\%. The cost study checked 90 runs, including 20 traces. On 12 held-out configurations the frozen selector averaged 0.94\% above the fastest measured candidate (worst 2.73\%).
+\par\addvspace{4pt}\tabcap{single}{Single-core SimX controls.}
+{\footnotesize\pairtable{llrr}\toprule
+Control & Configuration & Reference cycles & Modified cycles\\\midrule
+Delay cross-tile overlap & $K=64$, 16 warp slots, 2 CTAs & 80,423 & 95,761\\
+Add one idle warp per CTA & $K=256$, 8 warp slots, 4 CTAs & 248,911 & 357,772\\\bottomrule\closetable}
+\panelnote{With four CTAs, resident compute groups fell from 1.99 to 1.00. With one CTA, cycles changed by under 0.1\%. The study checked 90 runs (20 traces). On 12 held-out configurations the selector averaged 0.94\% above the fastest candidate (worst 2.73\%).}
+\resulthead{2. Stage balance produces a small SimX win that reverses on RTL}
+\begin{minipage}[t]{.485\linewidth}\setlength{\parskip}{1pt}
+\tabcap{balance}{Stage balance in SimX at $K=256$ (128 tiles, per-tile handoff, 8 consumer warps).}
+{\footnotesize\setlength{\tabcolsep}{4pt}\pairtable{lrrr}\toprule
+FMAs/element ($R$) & 48 & 56 & 64\\\midrule
+Cross-core vs.\ fusion & $+4.62\%$ & $\mathbf{-0.95\%}$ & $+4.37\%$\\
+Producer polling (kcycles) & 27 & 36 & 353\\
+Consumer polling (kcycles) & 368 & 47 & 46\\\bottomrule\closetable}
+\panelnote{At $R=56$, cross-core won all nine sampled lengths from its first win at 96 tiles through 128.}
+\end{minipage}\hfill
+\begin{minipage}[t]{.485\linewidth}\setlength{\parskip}{1pt}
+\tabcap{backend}{Matched SimX and RTL cycle measurements.}
+{\footnotesize\pairtable{lrr}\toprule
+Measurement & SimX & RTL\\\midrule
+Cross-core / fusion, 128 tiles & $0.99\times$ & $\mathbf{7.19\times}$\\
+Empty queue, 4 rounds (cycles) & 5,452 & 48,100\\\bottomrule\closetable}
+\panelnote{Empty handshakes cost $8.82\times$ as many cycles on RTL. The fence waits for an L2 flush. Banks scanned in \textbf{85.99\%} of the 128-tile run and in 162,731 of 203,388 cycles at four tiles.}
+\end{minipage}
 
-\term{Stage balance and stream length} At 128 tiles in SimX, cross-core cycle changes relative to fusion were $+4.62\%$, $-0.95\%$, and $+4.37\%$ at $R=48,56,64$. The consumer polled for 368k cycles at 48; the producer polled for 353k at 64. At 56, cross-core first won at 96 tiles and won all nine sampled lengths through 128. On RTL the same 128-tile image took $7.19\times$ the fusion cycles. Four empty READY/ACK rounds took 48,100 versus 5,452 cycles (RTL/SimX). RTL waits for a fence-triggered L2 flush; a bank scanned during 85.99\% of the 128-tile cross-core run. A four-tile GEMM control likewise recorded 162,731 scan-active cycles out of 203,388 on RTL.
+\resulthead{3. Batching cuts handoff cost, but fusion sustains higher RTL throughput}
+\begin{minipage}[t]{.485\linewidth}\setlength{\parskip}{1pt}
+\tabcap{batch}{RTL cycles by publish and ACK policy ($K=16$, 8 plain-ReLU tiles, 1 consumer warp).}
+{\footnotesize\pairtable{lrr}\toprule
+Producer policy & Per-tile ACK & Batched ACK\\\midrule
+Per-tile publish & 408,196 & 372,607\\
+Batched publish & 272,953 & \textbf{265,106}\\\bottomrule\closetable}
+\panelnote{Batching both ends cut cycles by \textbf{35.05\%} versus the original cross-core protocol. Scans per bank fell from 158 to 84.}
+\panelnote{With heavier activation ($K=256$, $R=56$, 8 tiles), 2, 4 and 8 consumer warps took 659k, \textbf{628k} and 927k cycles, respectively.}
+\end{minipage}\hfill
+\begin{minipage}[t]{.485\linewidth}\setlength{\parskip}{1pt}
+\panelnote{End-to-end device cycles (millions)}
+\begin{tikzpicture}[x=1pt,y=1pt,font=\scriptsize]
+\foreach \t in {0,8,16}{\draw[gray!32] (12,\t*3.6)--(180,\t*3.6);\node[left] at (12,\t*3.6){\t};}
+\foreach \x in {8,64,128}{\node[below] at (12+\x*1.31,0){\x};}
+\node[below] at (96,-9){Output tiles};
+\begin{scope}[shift={(12,0)},x=1.31pt,y=3.6pt]
+\draw[black,thick] plot[mark=*,mark size=.9pt] coordinates {(8,.165)(16,.324)(32,.640)(64,1.286)(96,1.931)(128,2.575)} node[right]{Fusion};
+\draw[ink,thick] plot[mark=square*,mark size=1pt] coordinates {(8,.628)(16,1.215)(32,2.406)(64,4.788)(96,7.171)(128,9.552)} node[right]{4 warps};
+\draw[mid,thick] plot[mark=triangle*,mark size=1.2pt] coordinates {(8,.927)(16,1.837)(32,3.653)(64,7.286)(96,10.919)(128,14.552)} node[right]{8 warps};
+\end{scope}\end{tikzpicture}
+\figcap{stream}{Batched RTL handoff at $K=256$, $R=56$.}
+\panelnote{At 128 tiles, 4 warps used \textbf{3.71$\times$} the fusion cycles. Steady-state costs were 74,400 vs.\ 20,072 cycles/tile.}
+\end{minipage}
 
-\term{Synchronization and warp count} At $K=16$ with eight plain-ReLU tiles, the original, ACK-only batched, publish-only batched, and both-batched protocols took 408,196, 372,607, 272,953 and 265,106 RTL cycles. Batching both ends cut 35.05\% from the original cross-core cost; scans per L2 bank fell from 158 to 84. In a separate heavy eight-tile test ($K=256$, $R=56$), 2/4/8 consumer warps took 659k/628k/927k cycles. Four warps also beat eight at all six stream lengths. At 128 tiles, 4W delivered a tile every 74,400 cycles versus 20,072 for fusion and took $3.71\times$ the total cycles (Fig.~3b).
-
-\term{Independent and dependent GEMMs} Independent projections allow each core to compute one full branch. In a separate placement control at $M=256$, $K=64$, branch ownership saved 10.78\% versus dividing rows. For the dependent MLP, both cores do GEMM under Arch~4; Arch~2 keeps the hidden tile local. As first-layer width increased from 32 to 192, the RTL cross-core/fusion ratio fell from $4.89\times$ to $3.75\times$. At width 192 the SimX ratio narrowed from $1.25\times$ at eight tiles to $1.16\times$ at 64.
-
-\begin{center}\renewcommand{\arraystretch}{.96}
-\begin{tabular}{@{}lrrrr@{}}\toprule
-Eight tiles, RTL cycles & Separate & Fusion & Intra-core & Cross-core\\\midrule
-Two projections, $K=64$ & 92,512 & \textbf{27,843} & 37,041 & 397,612\\
-Two projections, $K=256$ & 227,482 & 87,415 & \textbf{72,102} & 510,889\\
-Two-layer MLP, width 32 & 206,630 & \textbf{157,541} & 290,276 & 770,137\\
-Two-layer MLP, width 192 & 350,451 & \textbf{215,234} & 315,498 & 806,301\\\bottomrule
-\end{tabular}\end{center}
-\captext{Table 1}{First launch to final idle. Separate includes the gaps between three launches (projections) or six (MLP). The other mappings each launch once.}
+\resulthead{4. Multi-GEMM workloads reward keeping dependent tiles local}
+\tabcap{multi}{End-to-end RTL cycles for eight output tiles. Bold indicates the fastest mapping in each row.}
+{\small\pairtable{lrrrr}\toprule
+Workload & Separate & Fusion & Intra-core & Cross-core\\\midrule
+Independent projections, $K=64$ & 92,512 & \textbf{27,843} & 37,041 & 397,612\\
+Independent projections, $K=256$ & 227,482 & 87,415 & \textbf{72,102} & 510,889\\
+Two-layer MLP, input width 32 & 206,630 & \textbf{157,541} & 290,276 & 770,137\\
+Two-layer MLP, input width 192 & 350,451 & \textbf{215,234} & 315,498 & 806,301\\\bottomrule\closetable}
+\panelnote{Timing includes gaps across Separate's three projection launches or six MLP launches. At $M=256$, $K=64$, assigning one projection per core saved 10.78\% over splitting rows in a separate control. Both cores ran GEMM in the cross-core MLP. At width 192 it took $3.75\times$ the fusion cycles on RTL. Its SimX ratio fell from $1.25\times$ at eight tiles to $1.16\times$ at 64.}
 \endgroup
+
 \newpage
 \sect{4}{Artifacts evaluation}
-\term{Public artifact} \url{https://github.com/samcby/dataflow-pipeline-in-vortex-gpu}. Anonymous clone verified. To regenerate the tables from archived logs, use Bash, Git and Python 3.10+ in a new directory.
-{\footnotesize\setlength{\topsep}{1pt}\begin{verbatim}
+\begingroup\small\setlength{\parskip}{3pt}
+\textbf{Public artifact and archive replay.} We verified anonymous access to the \href{\giturl}{GitHub repository}. From an empty directory, use one Bash session, Git and Python 3.10+ (standard library) to regenerate the figure and table data.
+{\footnotesize\setlength{\topsep}{0pt}\begin{verbatim}
+set -e
 git clone https://github.com/samcby/dataflow-pipeline-in-vortex-gpu.git
 cd dataflow-pipeline-in-vortex-gpu && git checkout --detach 5336560
-u=experiments/unified_evaluation
-p=experiments/kmu_placement/rtl/long_heavy56
+u=experiments/unified_evaluation; r=experiments/kmu_placement/rtl; p=$r/long_heavy56
 python3 "$u/summarize.py" "$u/results"
+for s in activity handoff; do python3 "$u/$s/analyze.py" "$u/$s/results"; done
+f=$u/tile_stream/fma_sensitivity; python3 "$f/compare_rounds.py" "$f"
 python3 "$p/analyze.py" "$p/results" --rtl-dir "$p/results/rtl"
-python3 "$p/legacy/analyze.py" --out "$p/legacy/results" --rtl-dir "$p/legacy/results/rtl"
-python3 experiments/four_mapping_projection/summarize.py
-python3 experiments/four_mapping_chain/summarize.py
+python3 "$p/legacy/analyze.py"
+for s in factorial_queue_eight eight_heavy56_w2; do python3 "$r/$s/analyze.py"; done
+for s in projection chain; do python3 "experiments/four_mapping_$s/summarize.py"; done
 python3 reproduce.py archive
 git diff --exit-code -- '*.csv'
 \end{verbatim}}
-\term{Supporting experiments} The archive command replays nine earlier single-core analyses, including the \repolink{experiments/cost_attribution/RESULTS.md}{capacity controls} and \repolink{experiments/policy_v2/RESULTS.md}{held-out selection tests}. Detailed results are available for \repolink{experiments/unified_evaluation/tile_stream/fma_sensitivity/RESULTS.md}{stage balance}, \repolink{experiments/kmu_placement/rtl/factorial_queue_eight/README.md}{publish/ACK}, \repolink{experiments/kmu_placement/rtl/eight_heavy56_w2/README.md}{consumer warps}, and \repolink{docs/multi_gemm_results.md}{multi-GEMM placement}.
+\textbf{Acceptance.} Success is exit~0 with an empty CSV diff. Expected cycles: \repolink{experiments/unified_evaluation/results/chains.csv}{Fig.~\ref*{fig:relu}}, 136,185 (intra-core, $K=256$); \repolink{experiments/kmu_placement/rtl/long_heavy56/results/summary.csv}{Fig.~\ref*{fig:stream}}, 9,552,147 (4 warps, 128 tiles). For Table~\ref{tab:multi}'s Separate column, use \texttt{rtl\_first\_launch\_to\_final\_idle} in the \repolink{experiments/four_mapping_projection/results/cycles.csv}{projection CSV} (92,512 at $K=64$) and the \texttt{Arch1\_} prefix in the \repolink{experiments/four_mapping_chain/comparison.csv}{MLP CSV} (206,630 at width 32). See the \repolink{experiments/kmu_placement/rtl/queue_trace/README.md}{empty-queue} and \repolink{experiments/kmu_placement/rtl/gemm_trace/README.md}{four-tile} trace recipes.
 
-\term{Acceptance} The CSV comparison returned exit~0. Expected cycles are 136,185 for intra-core in Fig.~3a ($K=256$), 9,552,147 for 4W in Fig.~3b (128 tiles), and 806,301 for cross-core MLP in Table~1.
-
-\term{Fresh execution} With the \repolink{experiments/kmu_placement/rtl/long_heavy56/README.md}{documented two-core Vortex v3.0 builds} on Ubuntu 22.04, this projection test passed all four SimX checks and reproduced 27,843 RTL fusion cycles (end minus start).
-{\footnotesize\setlength{\topsep}{1pt}\begin{verbatim}
-d=experiments/four_mapping_projection
-bash "$d/run.sh" build
+\textbf{Fresh simulation (optional).} On Ubuntu 22.04, prepare the \repolink{experiments/kmu_placement/rtl/SYSTEM.md}{two-core Vortex v3.0 build} and \repolink{experiments/kmu_placement/rtl/long_heavy56/README.md}{long-stream observer}. Then run the following from the same checkout:
+{\footnotesize\setlength{\topsep}{0pt}\begin{verbatim}
+python3 "$p/build_fast.py" --optimize-dpi
+d=experiments/four_mapping_projection; bash "$d/run.sh" build
 bash "$d/run.sh" simx 256 64 1 separate fused intra split
 bash "$d/run.sh" rtlsim 256 64 1 fused
 \end{verbatim}}
+Expect five \texttt{PASSED!} checks. RTL fusion: \texttt{RUN\_END} $-$ \texttt{RUN\_BEGIN} $= 27{,}979 - 136 = 27{,}843$ cycles.
+\endgroup
 \end{document}
